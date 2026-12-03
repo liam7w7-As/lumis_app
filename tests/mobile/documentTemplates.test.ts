@@ -146,13 +146,14 @@ test('crédito sin abono inicial conserva el resumen tras pagarse completo con u
   }
 });
 
-test('entrega de Lumis imprime precio unitario entre unidad y subtotal y conserva estado y saldo', () => {
+test('entrega de Lumis imprime precio unitario y el subtotal de las partidas en lugar del estado de pago', () => {
   const sale = saleHtml(false), delivery = saleHtml(true);
   assert.ok(sale.includes('Precio unitario') && sale.includes('TOTAL'));
   assert.ok(!sale.includes('Entregué conforme') && !sale.includes('Recibí conforme'));
   assert.ok(delivery.includes('Entregué conforme') && delivery.includes('Recibí conforme'));
-  assert.ok(delivery.includes('Estado de pago:') && delivery.includes('Saldo pendiente:'));
-  assert.ok(delivery.includes('Precio unitario') && !delivery.includes('Sub total:'));
+  assert.doesNotMatch(delivery, /Estado de pago:|POR COBRAR/);
+  assert.match(delivery, /<td class="label">Sub total:<\/td><td class="value">Bs\. 890\.00<\/td>/);
+  assert.ok(delivery.includes('Saldo pendiente:'));
   assert.ok(!delivery.includes('<th class="col-code">'));
   const table = delivery.match(/<table class="items">([\s\S]*?)<\/table>/)![1];
   assert.deepEqual([...table.matchAll(/<th class="[^\"]+">([^<]+)<\/th>/g)].map(match => match[1]), ['N°', 'Artículo', 'Cant.', 'Unidad', 'Precio unitario', 'Subtotal']);
@@ -165,8 +166,9 @@ test('entrega de Lumis imprime precio unitario entre unidad y subtotal y conserv
   assert.match(rows, /<td class="col-subt col-money">Bs\. 240\.00<\/td>/);
   assert.match(delivery, /colspan="6"/);
   const novaled = buildDeliveryNoteHtml({ sale: sampleSale, business: sampleBusiness, branchName: null,
-    images: sampleImages, fonts: sampleFonts, showDeliveryUnitPrice: false });
+    images: sampleImages, fonts: sampleFonts, deliveryLayout: 'novaled' });
   assert.doesNotMatch(novaled, /<th class="col-price">|<td class="col-price col-money">/);
+  assert.match(novaled, /<td class="label">Estado de pago:<\/td><td class="value">POR COBRAR<\/td>/);
   assert.match(novaled, /colspan="5"/);
 });
 

@@ -68,7 +68,13 @@ for (const novaled of [false, true]) test(`${novaled ? 'Novaled' : 'Lumis'} entr
   assert.match(result.html, /<title>NOTA DE ENTREGA #7<\/title>/);
   assert.ok(result.html.includes('03/01/2025')); assert.ok(!result.html.includes('10/01/2025'));
   assert.ok(result.html.includes('CONFIRMADA'));
-  assert.ok(result.html.includes('Bs. 450.00')); assert.ok(result.html.includes('ABONO PARCIAL'));
+  assert.ok(result.html.includes('Bs. 450.00'));
+  if (novaled) {
+    assert.match(result.html, /Estado de pago:<\/td><td class="value">ABONO PARCIAL/);
+  } else {
+    assert.match(result.html, /Sub total:<\/td><td class="value">Bs\. 40\.00/);
+    assert.doesNotMatch(result.html, /Estado de pago:|ABONO PARCIAL|POR COBRAR/);
+  }
   assert.ok(result.html.includes('Observación de la venta')); assert.ok(!result.html.includes('No usar esta nota'));
   const document = app.builtSales[0];
   assert.equal(document.initialPayment, 100); assert.equal(document.total, 650); assert.equal(document.totalPagado, 200);

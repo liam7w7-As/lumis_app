@@ -71,7 +71,11 @@ export function DeliveryPreviewScreen({ saleId, documentType = 'delivery' }: {
       includeSello: sale.includeSello, includeSignature: sale.includeSignature, showNotes: sale.showNotes, notes: sale.notes,
     } : sale;
     return {
-      html: buildDeliveryNoteHtml({ documentType, sale: localSale, business: documentBusiness(business), branchName: localSale.branchName, images, fonts, deliverySignature: signature, showPaymentSummary, showDeliveryUnitPrice: !IS_NOVALED }),
+      html: buildDeliveryNoteHtml({
+        documentType, sale: localSale, business: documentBusiness(business), branchName: localSale.branchName,
+        images, fonts, deliverySignature: signature, showPaymentSummary,
+        deliveryLayout: IS_NOVALED ? 'novaled' : 'lumis',
+      }),
       fileName,
       title: (documentType === 'sale' ? 'Nota de venta #' : 'Nota de entrega #') + (localSale.number ?? localSale.id),
       warnings: images.warnings,

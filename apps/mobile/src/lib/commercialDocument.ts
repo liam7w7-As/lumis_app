@@ -11,7 +11,7 @@ import { canShowSalePaymentSummary } from './salePaymentSummary';
 type Kind = 'quote' | 'sale' | 'delivery';
 export type CommercialInput = { business: DocBusiness; branchName: string | null; images: DocImages; fonts: DocFonts;
   deliverySignature?: { mode: 'asesor' | 'otro' | 'sin_nombre'; name: string };
-  showDeliveryUnitPrice?: boolean;
+  deliveryLayout?: 'lumis' | 'novaled';
   showPaymentSummary?: boolean } &
   ({ kind: 'quote'; document: QuoteDetail } | { kind: 'sale' | 'delivery'; document: SaleDetail });
 // Poppins Bold tracking fills the 42.4% right column on a Letter page (189.4mm content).
@@ -31,7 +31,8 @@ export function buildCommercialDocument(input: CommercialInput): string {
   const quote = kind === 'quote' ? doc as QuoteDetail : null;
   const sale = kind !== 'quote' ? doc as SaleDetail : null;
   const delivery = kind === 'delivery';
-  const showUnitPrice = !delivery || input.showDeliveryUnitPrice !== false;
+  const novaledDelivery = delivery && input.deliveryLayout === 'novaled';
+  const showUnitPrice = !novaledDelivery;
   const title = titles[kind];
   const signatureName = input.deliverySignature?.mode === 'sin_nombre' ? '' : input.deliverySignature?.mode === 'otro' ? input.deliverySignature.name.trim() : doc.sellerName;
   const rawCurrency = business.moneda || 'Bs.';
@@ -57,6 +58,8 @@ export function buildCommercialDocument(input: CommercialInput): string {
   const status = sale?.estado === 'anulada' ? 'ANULADO' : balance <= .009 ? 'PAGADO' : (delivery ? paid : initial) > 0 ? 'ABONO PARCIAL' : 'POR COBRAR';
   const showPaymentSummary = !!sale && !delivery && input.showPaymentSummary === true && canShowSalePaymentSummary(sale);
   const tableSubtotal = Math.round(doc.items.reduce((sum, item) => sum + item.subtotal, 0) * 100) / 100;
+  const subtotalLabel = novaledDelivery ? 'Estado de pago:' : 'Sub total:';
+  const subtotalValue = novaledDelivery ? status : `${currency} ${money(tableSubtotal)}`;
   const discount = Math.max(0, Math.round((tableSubtotal - doc.total) * 100) / 100);
   const deliveryDate = sale?.deliveryDate;
   // Laravel's date-only delivery field is a calendar day, not a UTC instant.
@@ -130,7 +133,14 @@ ${meta.map(([label, value], i) => `<tr>${i === meta.length - 1 ? `<td class="cli
 <table class="items"><thead><tr><th class="col-num">N°</th>${!delivery ? '<th class="col-code">Código interno</th>' : ''}<th class="col-art">Artículo</th>${showBrand ? '<th class="col-brand">Marca</th>' : ''}${showOrigin ? '<th class="col-origin">Procedencia</th>' : ''}<th class="col-qty">Cant.</th><th class="col-unit">Unidad</th>${showUnitPrice ? '<th class="col-price">Precio unitario</th>' : ''}<th class="col-subt">Subtotal</th></tr></thead><tbody>${rows}</tbody><tfoot aria-hidden="true"><tr><td colspan="${count}"></td></tr></tfoot></table>
 <div class="document-closing">
 ${sale && !delivery ? `<table class="sale-summary"><tbody><tr><td class="sale-payments">${showPaymentSummary ? `<table class="payment-facts"><tr><td><span class="payment-label">Abono:</span><span class="payment-value">${currency} ${money(initial)}</span></td><td><span class="payment-label">Saldo pendiente:</span><span class="payment-value">${currency} ${money(balance)}</span></td></tr><tr><td colspan="2"><span class="payment-label">Estado de pago:</span> ${status}</td></tr></table>` : ''}</td><td class="sale-total">` : ''}
-<table class="totals-wrap" data-pdf-totals>${delivery ? `<tr class="subtotal-row"><td class="label">Estado de pago:</td><td class="value">${status}</td></tr><tr class="grand-total-row"><td class="label">Saldo pendiente:</td><td class="value">${currency} ${money(balance)}</td></tr>` : `<tr class="subtotal-row"><td class="label">Sub total:</td><td class="value">${currency} ${money(tableSubtotal)}</td></tr>${discount > .009 ? `<tr class="discount-row"><td class="label">Descuento:</td><td class="value">- ${currency} ${money(discount)}</td></tr>` : ''}<tr class="grand-total-row"><td class="label">TOTAL</td><td class="value">${currency} ${money(doc.total)}</td></tr><tr class="literal-row"><td class="value" colspan="2">Son: ${escape(monto(doc.total))} ${currency}${rawCurrency.endsWith('.') ? '' : '.'}</td></tr>`}</table>
+<table class="totals-wrap" data-pdf-totals>
+<tr class="subtotal-row"><td class="label">${subtotalLabel}</td><td class="value">${subtotalValue}</td></tr>
+${delivery
+  ? `<tr class="grand-total-row"><td class="label">Saldo pendiente:</td><td class="value">${currency} ${money(balance)}</td></tr>`
+  : `${discount > .009 ? `<tr class="discount-row"><td class="label">Descuento:</td><td class="value">- ${currency} ${money(discount)}</td></tr>` : ''}
+<tr class="grand-total-row"><td class="label">TOTAL</td><td class="value">${currency} ${money(doc.total)}</td></tr>
+<tr class="literal-row"><td class="value" colspan="2">Son: ${escape(monto(doc.total))} ${currency}${rawCurrency.endsWith('.') ? '' : '.'}</td></tr>`}
+</table>
 ${sale && !delivery ? '</td></tr></tbody></table>' : ''}
 ${signatureHtml}
 ${finalNotes ? `<div class="quote-notes" data-pdf-final-notes><div class="footer-notes-title">Notas adicionales</div><div class="footer-notes-content">${escape(finalNotes)}</div></div>` : ''}
