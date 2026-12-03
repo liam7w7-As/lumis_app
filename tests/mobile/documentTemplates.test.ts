@@ -146,22 +146,28 @@ test('crédito sin abono inicial conserva el resumen tras pagarse completo con u
   }
 });
 
-test('entrega imprime cinco columnas con unidad y subtotal, estado y saldo sin precio unitario', () => {
+test('entrega de Lumis imprime precio unitario entre unidad y subtotal y conserva estado y saldo', () => {
   const sale = saleHtml(false), delivery = saleHtml(true);
   assert.ok(sale.includes('Precio unitario') && sale.includes('TOTAL'));
   assert.ok(!sale.includes('Entregué conforme') && !sale.includes('Recibí conforme'));
   assert.ok(delivery.includes('Entregué conforme') && delivery.includes('Recibí conforme'));
   assert.ok(delivery.includes('Estado de pago:') && delivery.includes('Saldo pendiente:'));
-  assert.ok(!delivery.includes('Precio unitario') && !delivery.includes('Sub total:'));
+  assert.ok(delivery.includes('Precio unitario') && !delivery.includes('Sub total:'));
   assert.ok(!delivery.includes('<th class="col-code">'));
   const table = delivery.match(/<table class="items">([\s\S]*?)<\/table>/)![1];
-  assert.deepEqual([...table.matchAll(/<th class="[^\"]+">([^<]+)<\/th>/g)].map(match => match[1]), ['N°', 'Artículo', 'Cant.', 'Unidad', 'Subtotal']);
+  assert.deepEqual([...table.matchAll(/<th class="[^\"]+">([^<]+)<\/th>/g)].map(match => match[1]), ['N°', 'Artículo', 'Cant.', 'Unidad', 'Precio unitario', 'Subtotal']);
   const rows = table.match(/<tbody>([\s\S]*?)<\/tbody>/)![1];
-  for (const row of rows.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/g)) assert.equal([...row[1].matchAll(/<td\b/g)].length, 5);
+  for (const row of rows.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/g)) assert.equal([...row[1].matchAll(/<td\b/g)].length, 6);
   assert.match(rows, /<td class="col-unit">Unidad<\/td>/);
+  assert.match(rows, /<td class="col-price col-money">Bs\. 65\.00<\/td>/);
+  assert.match(rows, /<td class="col-price col-money">Bs\. 120\.00<\/td>/);
   assert.match(rows, /<td class="col-subt col-money">Bs\. 650\.00<\/td>/);
   assert.match(rows, /<td class="col-subt col-money">Bs\. 240\.00<\/td>/);
-  assert.match(delivery, /colspan="5"/);
+  assert.match(delivery, /colspan="6"/);
+  const novaled = buildDeliveryNoteHtml({ sale: sampleSale, business: sampleBusiness, branchName: null,
+    images: sampleImages, fonts: sampleFonts, showDeliveryUnitPrice: false });
+  assert.doesNotMatch(novaled, /<th class="col-price">|<td class="col-price col-money">/);
+  assert.match(novaled, /colspan="5"/);
 });
 
 test('la entrega conserva ambas conformidades con todos los adicionales apagados', () => {
@@ -225,7 +231,7 @@ test("preferencias de empresa ocultan columnas completas y aprovechan el ancho l
     saleHtml(true, business),
   ]) {
     assert.doesNotMatch(html, /<t[dh] class="col-(brand|origin)"/);
-    assert.match(html, /colspan="[57]"/);
+    assert.match(html, /colspan="[567]"/);
     assert.match(html, /Interruptor termomagnético/);
     assert.match(html, /890\.00/);
   }

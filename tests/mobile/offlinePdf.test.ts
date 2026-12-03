@@ -97,6 +97,11 @@ for (const novaled of [false, true]) for (const kind of ['quote', 'sale', 'deliv
     const app = preview(kind, novaled, online, pending, id); const result = await app.load();
     assert.ok(result.html.includes(kind === 'quote' ? 'COTIZACIÓN' : kind === 'sale' ? 'NOTA DE VENTA' : 'NOTA DE ENTREGA'));
     assert.ok(result.html.includes('P-LOCAL-1')); assert.equal(result.pdf, undefined); assert.deepEqual(app.downloads, []);
+    if (kind === 'delivery') {
+      const table = result.html.match(/<table class="items">([\s\S]*?)<\/table>/)![1];
+      assert.equal(table.includes('<th class="col-price">Precio unitario</th>'), !novaled);
+      assert.match(table, new RegExp('colspan="' + (novaled ? 5 : 6) + '"'));
+    }
   });
   test(`${label}: al perder la conexión durante la descarga usa el PDF local`, async () => {
     const app = preview(kind, novaled, true, 0, 1, 'Network request failed'); const result = await app.load();

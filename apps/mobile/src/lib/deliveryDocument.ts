@@ -6,6 +6,7 @@ import { buildCommercialDocument } from './commercialDocument';
 export function buildDeliveryNoteHtml(input: {
   documentType?: 'sale' | 'delivery';
   showPaymentSummary?: boolean;
+  showDeliveryUnitPrice?: boolean;
   deliverySignature?: { mode: 'asesor' | 'otro' | 'sin_nombre'; name: string };
   sale: SaleDetail; business: DocBusiness; branchName: string | null; images: DocImages; fonts: DocFonts;
 }): string {
