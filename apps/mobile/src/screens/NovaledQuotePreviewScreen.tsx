@@ -6,7 +6,7 @@ import { documentFileName } from '../lib/documentFileName';
 export function NovaledQuotePreviewScreen({ quoteId }: { quoteId: number }) {
   const loadDocument = useCallback(async (token: string): Promise<DocumentSource> => {
     const { data: quote } = await novaled.quote(quoteId, token);
-    const fileName = documentFileName('quote', quote);
+    const fileName = documentFileName('quote', quote, 'novaled');
     return { pdf: await downloadNovaledQuotePdf(quoteId, fileName, token), fileName,
       title: 'Cotización #' + quote.number + ' · V' + quote.version, warnings: [] };
   }, [quoteId]);

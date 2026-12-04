@@ -1,4 +1,6 @@
 import type { CatalogOperation, CatalogSnapshot } from './catalogTypes';
+import { buildProductionCosting } from './productionCost';
+import { catalogUnitKey } from './catalogUnits';
 
 export interface StoredCatalog {
   remote: CatalogSnapshot;
@@ -47,8 +49,18 @@ function overlay(remote: CatalogSnapshot, operations: readonly CatalogOperation[
   const suppliers = indexRecords(remote.suppliers);
   const products = indexRecords(remote.products);
   const lots = indexRecords(remote.lots);
+  const units = new Map((remote.units ?? []).map(name => [catalogUnitKey(name), name]));
+  const costings = indexRecords(remote.costings ?? []);
 
   for (const operation of operations) {
+    if (operation.kind === 'save-unit') {
+      if (!units.has(catalogUnitKey(operation.name))) units.set(catalogUnitKey(operation.name), operation.name);
+      continue;
+    }
+    if (operation.kind === 'save-costing') {
+      costings.set(operation.costing.id, buildProductionCosting(operation.costing));
+      continue;
+    }
     if (operation.kind === 'set-art') {
       const product = products.get(operation.productId);
       if (product) products.set(product.id, { ...product, artDone: operation.done });
@@ -76,6 +88,8 @@ function overlay(remote: CatalogSnapshot, operations: readonly CatalogOperation[
     suppliers: [...suppliers.values()],
     products: [...products.values()],
     lots: [...lots.values()],
+    ...(remote.units || units.size ? { units: [...units.values()] } : {}),
+    ...(remote.costings || costings.size ? { costings: [...costings.values()] } : {}),
   };
 }
 

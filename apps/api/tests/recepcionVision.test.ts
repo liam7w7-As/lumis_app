@@ -27,13 +27,54 @@ test('Recepción usa el lector configurado en Lumis y conserva vacíos y cero si
     assert.equal(sent.text.format.name, 'reception_product_sheet');
     assert.equal(sent.text.format.strict, true);
     assert.equal(sent.text.format.schema.additionalProperties, false);
+    const schema = sent.text.format.schema;
+    assert.ok(schema.required.includes('unit'));
+    assert.ok(schema.required.includes('measurements'));
+    assert.deepEqual(schema.properties.unit.type, ['string', 'null']);
+    assert.deepEqual(schema.properties.measurements.items.required, ['name', 'value', 'unit']);
+    assert.equal(schema.properties.measurements.items.additionalProperties, false);
+    assert.equal(schema.properties.measurements.items.properties.value.type, 'number');
     assert.match(sent.input[0].content[1].image_url, /^data:image\/jpeg;base64,/);
     assert.match(sent.instructions, /no conviertas unidades/);
+    assert.match(sent.instructions, /unidad comercial de venta o recepción explícita/);
+    assert.match(sent.instructions, /No dupliques en measurements las características de sizes/);
+    assert.match(sent.instructions, /cualquier rubro/);
     return new Response(JSON.stringify({ status: 'completed', output: [{ content: [{
       type: 'output_text', text: JSON.stringify({ ...sheet, subtitle: 'null', description: ' N/A ' }),
     }] }] }));
   };
   assert.deepEqual(await readReceptionSheet({ buffer: Buffer.from([255, 216, 255]), ext: 'jpeg' }), sheet);
+});
+
+test('la ficha acepta unidades comerciales, medidas genéricas firmadas y resultados antiguos en caché', async t => {
+  assert.equal(receptionSheetSchema.safeParse(sheet).success, true, 'Las respuestas guardadas sin claves nuevas siguen siendo válidas.');
+  const previous = { fetch: globalThis.fetch, key: process.env.OPENAI_API_KEY };
+  process.env.OPENAI_API_KEY = 'test-only-key-not-real';
+  t.after(() => {
+    globalThis.fetch = previous.fetch;
+    if (previous.key === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = previous.key;
+  });
+  const extracted = { ...sheet, name: 'Refrigerante', category: 'Ferretería', unit: ' Litro ', sizes: [],
+    measurements: [{ name: 'Temperatura mínima', value: -12.5, unit: '°C' }, { name: 'Volumen', value: 0, unit: 'L' }] };
+  globalThis.fetch = async () => new Response(JSON.stringify({ status: 'completed', output: [{
+    content: [{ type: 'output_text', text: JSON.stringify(extracted) }],
+  }] }));
+  assert.deepEqual(await readReceptionSheet({ buffer: Buffer.from([1]), ext: 'png' }), { ...extracted, unit: 'Litro' });
+  const absent = receptionSheetSchema.parse({ ...sheet, unit: 'N/A', measurements: [] });
+  assert.equal(absent.unit, null);
+  assert.deepEqual(absent.measurements, []);
+});
+
+test('el esquema del escaneo aplica los límites y la precisión de medidas y unidades', () => {
+  const measurement = { name: 'Peso', value: 999999.999, unit: 'kg' };
+  assert.equal(receptionSheetSchema.safeParse({ ...sheet, unit: 'Caja', measurements: [measurement, { ...measurement, value: -999999.999 }] }).success, true);
+  for (const invalid of [
+    { unit: 'x'.repeat(21) }, { unit: 'kg\n' }, { unit: 'kg\u0000' },
+    { measurements: null }, { measurements: Array(31).fill(measurement) },
+    ...[{ value: 1000000 }, { value: -1000000 }, { value: 1.2345 }, { value: Infinity },
+      { name: '' }, { name: 'x'.repeat(81) }, { unit: '' }, { unit: 'null' }, { unit: 'x'.repeat(21) }, { unit: 'k\ng' },
+      { extra: 'private-output' }].map(changes => ({ measurements: [{ ...measurement, ...changes }] })),
+  ]) assert.equal(receptionSheetSchema.safeParse({ ...sheet, ...invalid }).success, false, JSON.stringify(invalid));
 });
 
 test('fichas sin información, datos ambiguos o límites imposibles se rechazan sin devolver el texto del proveedor', async t => {

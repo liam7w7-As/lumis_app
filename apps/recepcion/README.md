@@ -8,6 +8,8 @@ Usa la API Express de Lumis bajo `/api/recepcion`.
 1. Inicia MySQL y ejecuta `npm run dev:api` desde la raíz. La API aplica las migraciones
    `031_recepcion_users`, `032_recepcion_catalog`, `033_recepcion_product_registration_date`
    y `034_recepcion_sheet_scans` al arrancar.
+   Las unidades y los cálculos de producción se agregan con
+   `035_recepcion_units` y `036_recepcion_production_costs`.
 2. Con el ID de una empresa de la base local, crea el primer administrador:
 
    ```sh
@@ -108,6 +110,22 @@ micrófonos y se puede seguir usando el resto de la app. Los permisos de
 micrófono se solicitan al pulsar **Dictar**, sin grabar audio en archivos.
 La disponibilidad del dictado sin conexión depende de los modelos instalados
 y del servicio de reconocimiento del dispositivo.
+
+## Unidades, fechas y costos de producción
+
+Los productos permiten elegir su unidad de inventario y añadir unidades propias
+de la empresa, incluso sin conexión. Cada lote conserva la unidad del producto;
+el PPP no mezcla unidades distintas. Las características aceptan medidas con
+nombre, valor y unidad personalizados. Las fichas anteriores conservan sus datos,
+y el escaneo también puede rellenar estas medidas cuando son explícitas.
+
+Las fechas de recepción y los filtros se eligen desde el calendario.
+**Costos de producción**, disponible para administradores, suma materiales,
+mano de obra y otros gastos, y calcula el costo total y por unidad producida.
+Los materiales pueden tomar el PPP del catálogo o ingresarse manualmente.
+Los cálculos guardados y las unidades nuevas se conservan en SQLite y se envían
+por la misma cola de sincronización cuando vuelve la conexión. Un cálculo es un
+presupuesto: no registra ni consume lotes de inventario.
 
 ## Fase 5 — estilo visual de Lumis
 

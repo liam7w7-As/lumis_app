@@ -1,10 +1,13 @@
 import type { CatalogCategory, CatalogProductInput, CatalogSupplier } from './catalogTypes';
+import { catalogUnitKey, productMeasurements, validCatalogUnit, type MeasurementDraft } from './catalogUnits';
 
 export interface ReceptionSheet {
   name: string | null;
   subtitle: string | null;
   description: string | null;
   category: string | null;
+  unit?: string | null;
+  measurements?: NonNullable<CatalogProductInput['measurements']>;
   finishes: { name: string; color: string | null }[];
   sizes: CatalogProductInput['sizes'];
   tones: string[];
@@ -26,7 +29,17 @@ export function isReceptionSheet(value: unknown): value is ReceptionSheet {
   const sheet = value as Record<string, unknown>;
   const stringOrNull = (text: unknown) => text === null || typeof text === 'string';
   const numberOrNull = (number: unknown) => number === null || (typeof number === 'number' && Number.isFinite(number) && number >= 0);
+  const validUnit = (unit: unknown) => typeof unit === 'string' && validCatalogUnit(unit) && !!sheetText(unit);
+  const validMeasurement = (item: unknown) => {
+    if (!item || typeof item !== 'object') return false;
+    const { name, value, unit } = item as Record<string, unknown>;
+    return typeof name === 'string' && name.trim().length > 0 && name.trim().length <= 80
+      && typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 999999.999
+      && Number(value.toFixed(3)) === value && validUnit(unit);
+  };
   return ['name', 'subtitle', 'description', 'category'].every(key => stringOrNull(sheet[key]))
+    && (sheet.unit === undefined || sheet.unit === null || validUnit(sheet.unit))
+    && (sheet.measurements === undefined || (Array.isArray(sheet.measurements) && sheet.measurements.length <= 30 && sheet.measurements.every(validMeasurement)))
     && ['unitCost', 'salePrice', 'quantity'].every(key => numberOrNull(sheet[key]))
     && Array.isArray(sheet.tones) && sheet.tones.length <= 30 && sheet.tones.every(item => typeof item === 'string')
     && Array.isArray(sheet.finishes) && sheet.finishes.length <= 30 && sheet.finishes.every(item =>
@@ -49,8 +62,17 @@ export function sheetFormValues(sheet: ReceptionSheet, categories: readonly Cata
     if (color) finishes.push({ name: finish.name, color });
     else unresolved.push(finish.name);
   }
+  const uniqueMeasurements = new Map<string, NonNullable<CatalogProductInput['measurements']>[number]>();
+  for (const item of productMeasurements({ sizes: sheet.sizes, measurements: sheet.measurements })) {
+    const key = `${normalized(item.name)}\u0000${item.value}\u0000${catalogUnitKey(item.unit)}`;
+    if (!uniqueMeasurements.has(key)) uniqueMeasurements.set(key, item);
+  }
+  const measurements: MeasurementDraft[] = [...uniqueMeasurements.values()].map(item => ({
+    key: newId(), name: item.name, value: item.value.toString(), unit: item.unit,
+  }));
   return {
     name: sheetText(sheet.name), subtitle: sheetText(sheet.subtitle), description: sheetText(sheet.description),
+    unit: sheetText(sheet.unit), measurements,
     category: categoryName ? { value: category ?? { id: newId(), name: categoryName }, created: !category } : null,
     supplier: supplierName ? { value: supplier ?? { id: newId(), name: supplierName, phone: sheetText(sheet.supplier?.phone),
       nit: sheetText(sheet.supplier?.nit), address: sheetText(sheet.supplier?.address), contact: sheetText(sheet.supplier?.contact) }, created: !supplier } : null,

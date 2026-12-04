@@ -16,6 +16,7 @@ export default function HomeRoute() {
     onRefresh={async () => { await Promise.all([refresh(), catalog.refresh()]); }}
     onLogout={logout} onOpenSettings={() => router.push('/ajustes')}
     onOpenCatalog={() => router.push('/catalogo')}
+    onOpenProductionCost={snapshot.user.role === 'admin' ? () => router.push('/produccion') : undefined}
     onCreateProduct={catalog.ready && snapshot.user.role === 'admin' ? () => router.push('/producto-formulario') : undefined}
     onOpenTeam={snapshot.user.role === 'admin' ? () => router.push('/equipo') : undefined} />;
 }

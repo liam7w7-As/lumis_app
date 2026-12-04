@@ -212,10 +212,10 @@ export function CatalogDetailScreen({ user, product, category, lots, suppliers, 
           <View style={styles.pppCard}>
             <Text accessibilityRole="header" style={[styles.pppLabel, { fontSize: 16 * scale }]}>Costo promedio de compra (PPP)</Text>
             <Text style={[styles.pppValue, { fontSize: 30 * scale }]}>{ppp === null ? 'Sin lotes recibidos' : formatAmount(ppp)}</Text>
-            {ppp !== null && <Text style={[styles.pppLabel, { fontSize: 15 * scale }]}>{formatQuantity(quantities)} unidades recibidas</Text>}
+            {ppp !== null && <Text style={[styles.pppLabel, { fontSize: 15 * scale }]}>{formatQuantity(quantities)} {product.unit ?? 'Unidad'} recibidos · costo por {product.unit ?? 'Unidad'}</Text>}
           </View>
           {product.salePrice != null && <Card>
-            <Muted scale={scale}>Precio de venta</Muted>
+            <Muted scale={scale}>Precio de venta por {product.unit ?? 'Unidad'}</Muted>
             <Heading scale={scale}>{formatAmount(product.salePrice)}</Heading>
           </Card>}
           {onEdit && <Button label="Editar producto" onPress={onEdit} tone="secondary" scale={scale} />}
@@ -233,7 +233,7 @@ export function CatalogDetailScreen({ user, product, category, lots, suppliers, 
             <View key={lot.id} style={styles.lot}>
               <Heading scale={scale}>{lot.receivedOn.split('-').reverse().join('/')}</Heading>
               <Muted scale={scale}>{supplierNames.get(lot.supplierId) ?? 'Proveedor sin nombre'}</Muted>
-              <Text style={[styles.lotAmount, { fontSize: 16 * scale }]}>{formatQuantity(lot.quantity)} unidades × {formatAmount(lot.unitCost)}</Text>
+              <Text style={[styles.lotAmount, { fontSize: 16 * scale }]}>{formatQuantity(lot.quantity)} {lot.unit ?? product.unit ?? 'Unidad'} × {formatAmount(lot.unitCost)}</Text>
             </View>
           ))}
         </Card>

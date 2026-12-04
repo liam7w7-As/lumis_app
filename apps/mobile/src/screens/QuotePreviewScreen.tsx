@@ -15,7 +15,7 @@ export function QuotePreviewScreen({ quoteId }: { quoteId: number }) {
   const loadDocument = useCallback(async (token: string): Promise<DocumentSource> => {
     if (!Number.isSafeInteger(quoteId) || quoteId <= 0) throw new Error('Cotización no encontrada.');
     const { quote } = await api.quoteDetail(quoteId, token);
-    const fileName = documentFileName('quote', quote);
+    const fileName = documentFileName('quote', quote, IS_NOVALED ? 'novaled' : 'lumis');
     const offline = getOfflineGateway()?.status();
     if (IS_NOVALED && quoteId < 1e12 && offline?.online !== false && !offline?.pending) {
       try {

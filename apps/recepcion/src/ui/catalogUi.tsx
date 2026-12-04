@@ -3,6 +3,7 @@ import { KeyboardAvoidingView, Platform, StyleSheet, Text, View } from 'react-na
 import type { TextInputProps } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { CatalogProduct } from '../lib/catalogTypes';
+import { DEFAULT_CATALOG_UNIT, productMeasurements } from '../lib/catalogUnits';
 import { colors, Field } from './ReceptionScreens';
 import { VoiceStatus } from './VoiceControls';
 import { fonts, layout, shape } from './designTokens';
@@ -52,6 +53,7 @@ export function ProductPhotoBox({ children, variant }: { children: ReactNode; va
 }
 
 export function TechnicalSummary({ product, scale }: { product: CatalogProduct; scale: number }) {
+  const measurements = productMeasurements(product);
   const powers = [...new Set(product.sizes.flatMap(size => size.powerW === null ? [] : [size.powerW]))].sort((left, right) => left - right);
   const summary = [
     product.finishes.length > 0 && `${product.finishes.length} ${product.finishes.length === 1 ? 'acabado' : 'acabados'}`,
@@ -62,6 +64,7 @@ export function TechnicalSummary({ product, scale }: { product: CatalogProduct; 
   return (
     <Card>
       <Heading scale={scale}>Ficha del producto</Heading>
+      <Muted scale={scale}>Unidad: {product.unit?.trim() || DEFAULT_CATALOG_UNIT}</Muted>
       {!!product.subtitle && <Text style={[styles.heading, { fontSize: 18 * scale }]}>{product.subtitle}</Text>}
       {!!product.description && <Muted scale={scale}>{product.description}</Muted>}
       {!!summary && <Muted scale={scale}>{summary}</Muted>}
@@ -76,15 +79,11 @@ export function TechnicalSummary({ product, scale }: { product: CatalogProduct; 
           ))}</View>
         </View>
       )}
-      {product.sizes.length > 0 && (
+      {measurements.length > 0 && (
         <View style={styles.group}>
-          <Heading scale={scale}>Tamaños</Heading>
-          {product.sizes.map(({ diameterCm, powerW, measureMm }, index) => (
-            <Muted key={index} scale={scale}>{[
-              diameterCm !== null && `Ø ${formatQuantity(diameterCm)} cm`,
-              powerW !== null && `${formatQuantity(powerW)} W`,
-              measureMm !== null && `${formatQuantity(measureMm)} mm`,
-            ].filter(Boolean).join(' · ')}</Muted>
+          <Heading scale={scale}>Medidas</Heading>
+          {measurements.map(({ name, value, unit }, index) => (
+            <Muted key={index} scale={scale}>{name}: {formatQuantity(value)} {unit}</Muted>
           ))}
         </View>
       )}
@@ -94,7 +93,7 @@ export function TechnicalSummary({ product, scale }: { product: CatalogProduct; 
           <Muted scale={scale}>{product.tones.join(' · ')}</Muted>
         </View>
       )}
-      {!(product.subtitle || product.description || summary || product.sizes.length) && <Muted scale={scale}>Sin características registradas.</Muted>}
+      {!(product.subtitle || product.description || summary || measurements.length) && <Muted scale={scale}>Sin características registradas.</Muted>}
     </Card>
   );
 }

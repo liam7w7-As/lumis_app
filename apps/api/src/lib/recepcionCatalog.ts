@@ -3,14 +3,16 @@ import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { pool } from '../db/pool';
 import { ApiError, badRequest, conflict, notFound } from '../middlewares/errorHandler';
 import type { RecepcionUser } from './recepcionAccounts';
+import { listRecepcionCostings, saveRecepcionCosting } from './recepcionProductionCost';
 import type {
   CatalogCategory, CatalogLot, CatalogOperation, CatalogProduct, CatalogSupplier,
 } from './recepcionCatalogSchema';
 
-interface ProductRow extends RowDataPacket, Omit<CatalogProduct, 'finishes' | 'sizes' | 'tones' | 'salePrice'> {
+interface ProductRow extends RowDataPacket, Omit<CatalogProduct, 'finishes' | 'sizes' | 'tones' | 'salePrice' | 'measurements'> {
   finishes: CatalogProduct['finishes'] | string;
   sizes: CatalogProduct['sizes'] | string;
   tones: CatalogProduct['tones'] | string;
+  measurements: NonNullable<CatalogProduct['measurements']> | string | null;
   salePrice?: string;
   createdOn?: string | null;
   photoVersion: string;
@@ -38,6 +40,8 @@ function decodeProduct(row: ProductRow) {
     subtitle: row.subtitle,
     description: row.description,
     categoryId: row.categoryId,
+    unit: row.unit ?? 'Unidad',
+    measurements: row.measurements ? decodeJson(row.measurements) : [],
     finishes: decodeJson(row.finishes),
     sizes: decodeJson(row.sizes),
     tones: decodeJson(row.tones),
@@ -56,11 +60,12 @@ function decodeLot(row: LotRow): CatalogLot {
     receivedOn: row.receivedOn,
     quantity: Number(row.quantity),
     unitCost: Number(row.unitCost),
+    unit: row.unit ?? 'Unidad',
   };
 }
 
 const lotFields = `id, product_id AS productId, supplier_id AS supplierId,
-  DATE_FORMAT(received_on, '%Y-%m-%d') AS receivedOn, quantity, unit_cost AS unitCost`;
+  DATE_FORMAT(received_on, '%Y-%m-%d') AS receivedOn, quantity, unit_cost AS unitCost, unit`;
 
 async function inTransaction<T>(work: (connection: PoolConnection) => Promise<T>, readOnly = false): Promise<T> {
   const connection = await pool.getConnection();
@@ -83,14 +88,15 @@ export function getRecepcionCatalog({ businessId, role }: RecepcionUser) {
     const [categories] = await connection.execute<(RowDataPacket & CatalogCategory)[]>(
       'SELECT id, name FROM recepcion_categories WHERE business_id = ? ORDER BY name, id', [businessId],
     );
+    const [units] = await connection.execute<RowDataPacket[]>('SELECT name FROM recepcion_units WHERE business_id = ? ORDER BY name', [businessId]);
     const adminFields = role === 'admin' ? ", sale_price AS salePrice, DATE_FORMAT(created_on, '%Y-%m-%d') AS createdOn" : '';
     const [products] = await connection.execute<ProductRow[]>(`
-      SELECT id, name, subtitle, description, category_id AS categoryId, finishes, sizes, tones,
+      SELECT id, name, subtitle, description, category_id AS categoryId, unit, measurements, finishes, sizes, tones,
         art_done AS artDone, photo_version AS photoVersion${adminFields}
       FROM recepcion_products WHERE business_id = ? ORDER BY name, id
     `, [businessId]);
     if (role !== 'admin') {
-      return { role, categories, products: products.map(decodeProduct), suppliers: [], lots: [] };
+      return { role, categories, products: products.map(decodeProduct), suppliers: [], lots: [], units: units.map(row => row.name as string), costings: [] };
     }
     const [suppliers] = await connection.execute<(RowDataPacket & CatalogSupplier)[]>(
       'SELECT id, name, phone, nit, address, contact FROM recepcion_suppliers WHERE business_id = ? ORDER BY name, id',
@@ -99,7 +105,7 @@ export function getRecepcionCatalog({ businessId, role }: RecepcionUser) {
     const [lots] = await connection.execute<LotRow[]>(
       'SELECT ' + lotFields + ' FROM recepcion_lots WHERE business_id = ? ORDER BY received_on DESC, id', [businessId],
     );
-    return { role, categories, products: products.map(decodeProduct), suppliers, lots: lots.map(decodeLot) };
+    return { role, categories, products: products.map(decodeProduct), suppliers, lots: lots.map(decodeLot), units: units.map(row => row.name as string), costings: await listRecepcionCostings(connection, businessId) };
   }, true);
 }
 
@@ -172,13 +178,26 @@ async function ensureSupplier(connection: PoolConnection, businessId: number, id
   }
 }
 
+const unitKey = (name: string) => name.trim().normalize('NFC').toLocaleLowerCase('es');
+async function saveUnits(connection: PoolConnection, businessId: number, names: readonly string[]) {
+  const units = new Map(names.map(name => [unitKey(name), name.trim().normalize('NFC')]));
+  if (!units.size) return;
+  await connection.execute(`INSERT INTO recepcion_units (business_id, unit_key, name)
+    VALUES ${[...units].map(() => '(?,?,?)').join(',')} ON DUPLICATE KEY UPDATE name = name`,
+  [...units].flatMap(([key, name]) => [businessId, key, name]));
+}
+
 async function addLot(connection: PoolConnection, businessId: number, lot: CatalogLot, supplier?: CatalogSupplier) {
+  const product = await lockProduct(connection, businessId, lot.productId);
+  if (!product) throw notFound('El producto no está disponible en tu empresa.');
+  const unit = product.unit as string;
+  if (lot.unit && unitKey(lot.unit) !== unitKey(unit)) throw badRequest(`El lote debe registrarse en ${unit}, la unidad de este producto.`);
   await ensureSupplier(connection, businessId, lot.supplierId, supplier);
   try {
     await connection.execute(`
-      INSERT INTO recepcion_lots (business_id, id, product_id, supplier_id, received_on, quantity, unit_cost)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `, [businessId, lot.id, lot.productId, lot.supplierId, lot.receivedOn, lot.quantity, lot.unitCost]);
+      INSERT INTO recepcion_lots (business_id, id, product_id, supplier_id, received_on, quantity, unit_cost, unit)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `, [businessId, lot.id, lot.productId, lot.supplierId, lot.receivedOn, lot.quantity, lot.unitCost, unit]);
   } catch (error) {
     if (!isDuplicate(error)) throw error;
     const [rows] = await connection.execute<LotRow[]>(
@@ -193,9 +212,9 @@ async function addLot(connection: PoolConnection, businessId: number, lot: Catal
 
 async function lockProduct(connection: PoolConnection, businessId: number, id: string) {
   const [rows] = await connection.execute<RowDataPacket[]>(
-    'SELECT id FROM recepcion_products WHERE business_id = ? AND id = ? FOR UPDATE', [businessId, id],
+    'SELECT id, unit, measurements FROM recepcion_products WHERE business_id = ? AND id = ? FOR UPDATE', [businessId, id],
   );
-  return rows.length !== 0;
+  return rows[0] ?? null;
 }
 
 async function saveProduct(
@@ -206,22 +225,29 @@ async function saveProduct(
   if (exists && firstLot) throw conflict('El producto ya tiene un lote inicial.');
   if (!exists && (!firstLot || !photo)) throw badRequest('Para registrar el producto agrega una foto y su primer lote.');
 
+  const unit = product.unit ?? (exists?.unit as string | undefined) ?? 'Unidad';
+  if (exists && unitKey(unit) !== unitKey(exists.unit as string)) {
+    throw badRequest('Este producto ya tiene lotes recibidos. Registra otro producto para utilizar una unidad distinta.');
+  }
+  const measurements = product.measurements ?? (exists?.measurements ? decodeJson(exists.measurements) as NonNullable<CatalogProduct['measurements']> : []);
+  await saveUnits(connection, businessId, [unit, ...measurements.map(measurement => measurement.unit)]);
+
   await ensureCategory(connection, businessId, product.categoryId, category);
   const data = [product.categoryId, product.name, product.subtitle, product.description, JSON.stringify(product.finishes),
-    JSON.stringify(product.sizes), JSON.stringify(product.tones), product.salePrice];
+    JSON.stringify(product.sizes), JSON.stringify(product.tones), product.salePrice, unit, JSON.stringify(measurements)];
   const imageData = photo ? Buffer.from(photo, 'base64') : null;
   if (exists) {
     await connection.execute(`
       UPDATE recepcion_products SET category_id = ?, name = ?, subtitle = ?, description = ?,
-        finishes = ?, sizes = ?, tones = ?, sale_price = ?,
+        finishes = ?, sizes = ?, tones = ?, sale_price = ?, unit = ?, measurements = ?,
         photo = COALESCE(?, photo), photo_version = COALESCE(?, photo_version)
       WHERE business_id = ? AND id = ?
     `, [...data, imageData, photo ? operation.id : null, businessId, product.id]);
   } else {
     await connection.execute(`
       INSERT INTO recepcion_products (business_id, id, category_id, name, subtitle, description,
-        finishes, sizes, tones, sale_price, photo, photo_version, created_on)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        finishes, sizes, tones, sale_price, unit, measurements, photo, photo_version, created_on)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, [businessId, product.id, ...data, imageData, operation.id, createdOn ?? firstLot!.receivedOn]);
     await addLot(connection, businessId, firstLot!, supplier);
   }
@@ -233,6 +259,15 @@ export async function syncRecepcionCatalog(user: RecepcionUser, operation: Catal
   }
   await inTransaction(async connection => {
     if (!await claimOperation(connection, user, operation)) return;
+    if (operation.kind === 'save-unit') {
+      await saveUnits(connection, user.businessId, [operation.name]);
+      return;
+    }
+    if (operation.kind === 'save-costing') {
+      await saveRecepcionCosting(connection, user.businessId, operation.costing);
+      await saveUnits(connection, user.businessId, [operation.costing.unit, ...operation.costing.materials.map(item => item.unit)]);
+      return;
+    }
     if (operation.kind === 'save-product') {
       await saveProduct(connection, user.businessId, operation);
       return;

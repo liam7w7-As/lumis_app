@@ -26,13 +26,52 @@ test('el PDF escapa datos del negocio y respeta las opciones de precios y fotos'
   assert.doesNotMatch(purchase.html, /Bs\. 185,00|>Venta<|<img/);
   assert.match(purchase.html, /Empresa &amp; socios|Categoría &lt; Iluminación/);
   assert.match(purchase.html, /Plafón &lt; &amp; &gt;/);
-  assert.match(purchase.html, /Ø 28 cm · 36 W · 280 mm/);
+  const text = purchase.html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+  assert.match(text, /Unidad: Unidad/);
+  assert.match(text, /Medidas: Diámetro: 28 cm \/ Potencia: 36 W \/ Medida: 280 mm/);
 
   const withoutPrices = buildCatalogPdfHtml({ ...settings, options: { prices: 'none', withPhoto: true },
     photos: new Map([[product.id, '" onerror="alert(1)']]) });
   assert.match(withoutPrices.html, /1 foto no disponible/);
   assert.doesNotMatch(withoutPrices.html, /Bs\.|onerror=|<img|Compra \(PPP\)/);
   assert.equal(withoutPrices.missingPhotos, 1);
+});
+
+for (const withPhoto of [false, true]) test(`el PDF ${withPhoto ? 'con foto' : 'en tabla'} muestra unidad y medidas genéricas escapadas junto a las anteriores`, () => {
+  const detailed = { ...product, unit: 'Caja <b>&"', measurements: [
+    { name: 'Ancho <i>', value: 1.125, unit: 'm²' }, { name: 'Peso', value: 0, unit: 'Kg' },
+    { name: 'Espesor', value: 2.5, unit: '<mm&"' },
+  ] };
+  const { html } = buildCatalogPdfHtml({ ...settings, products: [detailed], options: { prices: 'none', withPhoto } });
+  const text = html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+  assert.match(text, /Unidad: Caja &lt;b&gt;&amp;&quot;/);
+  assert.match(text, /Ancho &lt;i&gt;: 1,125 m²/);
+  assert.match(text, /Peso: 0 Kg/);
+  assert.match(text, /Espesor: 2,5 &lt;mm&amp;&quot;/);
+  assert.match(text, /Diámetro: 28 cm \/ Potencia: 36 W \/ Medida: 280 mm/);
+  assert.doesNotMatch(html, /Caja <b>|Ancho <i>|<mm|Bs\.|Tamaños/);
+});
+
+for (const withPhoto of [false, true]) test(`el PDF ${withPhoto ? 'con foto' : 'en tabla'} conserva todas las medidas al paginar productos extensos`, () => {
+  const detailed = { ...product, unit: 'Rollo', measurements: Array.from({ length: 30 }, (_, index) => ({
+    name: `Medida-${index + 1} ${'M'.repeat(65)}`, value: index + 0.125, unit: 'm²',
+  })) };
+  const result = buildCatalogPdfHtml({ ...settings, products: [detailed], options: { prices: 'none', withPhoto } });
+  const text = result.html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+  for (let index = 0; index < 30; index++) {
+    assert.ok(text.includes(`Medida-${index + 1} `));
+    assert.ok(text.includes(`${index},125`));
+  }
+  assert.equal((text.match(/m²/g) ?? []).length, 30);
+  assert.match(text, /Unidad: Rollo/);
+  assert.match(text, /Diámetro: 28 cm/);
+  assert.match(text, /Potencia: 36 W/);
+  assert.match(text, /Medida: 280 mm/);
+  assert.ok(result.html.includes('Continuación'));
+  assert.ok(result.pageCount > 1);
+  assert.equal((result.html.match(/<section class="sheet">/g) ?? []).length, result.pageCount);
+  assert.match(result.html, /@page\{size:A4;margin:0\}/);
+  for (let page = 1; page <= result.pageCount; page++) assert.ok(result.html.includes(`Página ${page} de ${result.pageCount}</footer>`));
 });
 
 test('el PDF numera todas las páginas de un catálogo largo y cuenta solo los productos exportados', () => {

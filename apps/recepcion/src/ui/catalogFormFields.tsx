@@ -7,9 +7,11 @@ import { Card, CatalogDialog, CatalogField, DetectedHint, Heading, Muted, normal
 import { Button, colors, Notice } from './ReceptionScreens';
 import { fonts, shape } from './designTokens';
 import { Icon } from './LumisPresentation';
+import type { MeasurementDraft } from '../lib/catalogUnits';
+import { CatalogUnitField } from './CatalogUnitField';
 
 export type Choice<T> = { value: T; created: boolean };
-export type SizeDraft = { key: string; diameterCm: string; powerW: string; measureMm: string };
+export type SizeDraft = MeasurementDraft;
 type NamedItem = { id: string; name: string };
 type ChoiceProps<T extends NamedItem> = { value: Choice<T> | null; onChange: (value: Choice<T>) => void; scale: number; error?: string; disabled?: boolean; detected?: boolean };
 type Finish = CatalogProductInput['finishes'][number];
@@ -188,13 +190,7 @@ function CustomTechnical({ kind, onClose, onSave, scale }: { kind: 'finish' | 't
   );
 }
 
-const sizeInputs = [
-  { field: 'diameterCm', label: 'Diámetro (cm)' },
-  { field: 'powerW', label: 'Potencia (W)' },
-  { field: 'measureMm', label: 'Medida (mm)' },
-] as const;
-
-export function TechnicalEditor({ scale, finishes, onFinishes, sizes, onSizes, sizeError, tones, onTones, detected }: {
+export function TechnicalEditor({ scale, finishes, onFinishes, sizes, onSizes, sizeError, tones, onTones, detected, units, onAddUnit }: {
   scale: number;
   finishes: Finish[];
   onFinishes: (next: Finish[]) => void;
@@ -204,6 +200,8 @@ export function TechnicalEditor({ scale, finishes, onFinishes, sizes, onSizes, s
   tones: string[];
   onTones: (next: string[]) => void;
   detected?: ReadonlySet<string>;
+  units: readonly string[];
+  onAddUnit(name: string): Promise<void>;
 }) {
   const [dialog, setDialog] = useState<'finish' | 'tone' | null>(null);
   const [limitReached, setLimitReached] = useState(false);
@@ -243,20 +241,23 @@ export function TechnicalEditor({ scale, finishes, onFinishes, sizes, onSizes, s
         <Button label="Añadir acabado" onPress={() => setDialog('finish')} scale={scale} tone="secondary" disabled={finishes.length >= CATALOG_LIMITS.technicalRows} />
       </Card>
       <Card>
-        <Heading scale={scale}>Tamaños</Heading>
-        {detected?.has('sizes') && <DetectedHint scale={scale} />}
+        <Heading scale={scale}>Medidas</Heading>
+        {(detected?.has('sizes') || detected?.has('measurements')) && <DetectedHint scale={scale} />}
         {sizes.map((size, index) => (
           <View key={size.key} style={styles.sizeRow}>
-            <View style={styles.sizeInputs}>{sizeInputs.map(({ field, label }) => (
-              <View key={field} style={styles.sizeInput}><CatalogField label={label} scale={scale} value={size[field]} onChangeText={value => {
-                onSizes(sizes.map(row => row.key === size.key ? { ...row, [field]: value } : row));
-              }} maxLength={10} keyboardType="decimal-pad" /></View>
-            ))}</View>
-            <Button label={`Quitar tamaño ${index + 1}`} onPress={() => onSizes(sizes.filter(row => row.key !== size.key))} scale={scale} tone="secondary" />
+            <CatalogField label="Característica (opcional)" scale={scale} value={size.name} placeholder="Ej. Peso, Largo, Capacidad" maxLength={80}
+              onChangeText={name => onSizes(sizes.map(row => row.key === size.key ? { ...row, name } : row))} />
+            <View style={styles.sizeInputs}>
+              <View style={styles.sizeInput}><CatalogField label="Valor" scale={scale} value={size.value} maxLength={12} keyboardType="numbers-and-punctuation"
+                onChangeText={value => onSizes(sizes.map(row => row.key === size.key ? { ...row, value } : row))} /></View>
+              <View style={styles.sizeInput}><CatalogUnitField label="Unidad" units={units} value={size.unit} scale={scale} onAdd={onAddUnit}
+                onChange={unit => onSizes(sizes.map(row => row.key === size.key ? { ...row, unit } : row))} /></View>
+            </View>
+            <Button label={`Quitar medida ${index + 1}`} onPress={() => onSizes(sizes.filter(row => row.key !== size.key))} scale={scale} tone="secondary" />
           </View>
         ))}
         {sizeError && <Notice message={sizeError} scale={scale} />}
-        <Button label="Añadir tamaño" onPress={() => onSizes([...sizes, { key: createCatalogId(), diameterCm: '', powerW: '', measureMm: '' }])} scale={scale} tone="secondary" disabled={sizes.length >= CATALOG_LIMITS.technicalRows} />
+        <Button label="Añadir medida" onPress={() => onSizes([...sizes, { key: createCatalogId(), name: '', value: '', unit: 'cm' }])} scale={scale} tone="secondary" disabled={sizes.length >= CATALOG_LIMITS.technicalRows} />
       </Card>
       <Card>
         <Heading scale={scale}>Tonos de luz</Heading>

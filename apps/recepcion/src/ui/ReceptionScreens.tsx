@@ -276,7 +276,7 @@ function HomeAction({ title, description, icon, onPress, scale, primary = false,
   </Pressable>;
 }
 
-export function HomeScreen({ user, status, syncError, stats, onRefresh, onLogout, onOpenSettings, onOpenTeam, onOpenCatalog, onCreateProduct }: {
+export function HomeScreen({ user, status, syncError, stats, onRefresh, onLogout, onOpenSettings, onOpenTeam, onOpenCatalog, onCreateProduct, onOpenProductionCost }: {
   user: ReceptionUser;
   status: SyncStatus;
   syncError?: string | null;
@@ -285,6 +285,7 @@ export function HomeScreen({ user, status, syncError, stats, onRefresh, onLogout
   onLogout: () => Promise<void> | void;
   onOpenSettings: () => void;
   onOpenTeam?: () => void;
+  onOpenProductionCost?: () => void;
   onOpenCatalog: () => void;
   onCreateProduct?: () => void;
 }) {
@@ -317,6 +318,7 @@ export function HomeScreen({ user, status, syncError, stats, onRefresh, onLogout
       {!onCreateProduct && <HomeAction title="Productos" description={stats ? `${stats.pendingArt} con arte pendiente` : 'Consulta los productos del equipo'}
         icon="cube-outline" scale={scale} onPress={onOpenCatalog} primary />}
       <View style={styles.homeGrid}>
+        {user.role === 'admin' && onOpenProductionCost && <HomeAction title="Costos de producción" description="Materiales, mano de obra y gastos" icon="calculator-outline" scale={scale} onPress={onOpenProductionCost} wide />}
         {onCreateProduct && <HomeAction title="Productos" description={stats ? `${stats.products} registrados` : 'Consulta tus productos'}
           icon="cube-outline" scale={scale} onPress={onOpenCatalog} wide={stackedActions} />}
         <HomeAction title="Ajustes" description="Ajusta el texto y la voz" icon="options-outline" scale={scale} onPress={onOpenSettings} wide={stackedActions} />

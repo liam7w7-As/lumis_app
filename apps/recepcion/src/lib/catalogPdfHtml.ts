@@ -1,5 +1,6 @@
 import type { CatalogExportOptions } from './catalogFilters';
 import { calculatePpp, type CatalogProduct, type CatalogSnapshot } from './catalogTypes';
+import { DEFAULT_CATALOG_UNIT, productMeasurements } from './catalogUnits';
 
 interface CatalogPdfContent {
   catalog: CatalogSnapshot;
@@ -56,15 +57,12 @@ function lines(values: readonly string[]) {
 }
 
 function technicalLines(product: CatalogProduct, units: number) {
-  const sizes = product.sizes.map(size => [
-    size.diameterCm === null ? '' : `Ø ${measure.format(size.diameterCm)} cm`,
-    size.powerW === null ? '' : `${measure.format(size.powerW)} W`,
-    size.measureMm === null ? '' : `${measure.format(size.measureMm)} mm`,
-  ].filter(Boolean).join(' · ')).filter(Boolean);
+  const measurements = productMeasurements(product).map(item => `${item.name}: ${measure.format(item.value)} ${item.unit}`);
 
   return [
+    `Unidad: ${product.unit?.trim() || DEFAULT_CATALOG_UNIT}`,
     product.finishes.length ? `Acabados: ${product.finishes.map(finish => finish.name).join(', ')}` : '',
-    sizes.length ? `Tamaños: ${sizes.join(' / ')}` : '',
+    measurements.length ? `Medidas: ${measurements.join(' / ')}` : '',
     product.tones.length ? `Tonos de luz: ${product.tones.join(', ')}` : '',
   ].flatMap(value => wrap(value, units));
 }

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { recepcionCostingSchema } from './recepcionProductionCost';
 
 export const catalogId = z.string().uuid('El identificador del registro no es válido.').transform(value => value.toLowerCase());
 
@@ -28,6 +29,7 @@ const supplier = z.object({
 }).strict();
 
 const technicalDimension = decimal('La medida técnica', 0.001, 999999.999, 3).nullable();
+export const catalogUnit = requiredText('la unidad de medida', 20).refine(value => !/[\u0000-\u001f\u007f-\u009f]/.test(value), 'La unidad no admite saltos de línea ni caracteres de control.');
 const money = (label: string) => decimal(label, 0, 9999999999.99, 2);
 function calendarDate(message: string) {
   return z.string().regex(/^[1-9]\d{3}-\d{2}-\d{2}$/, message).refine(value => {
@@ -42,6 +44,8 @@ const product = z.object({
   subtitle: optionalText('subtítulo', 160),
   description: optionalText('descripción', 3000),
   categoryId: catalogId,
+  unit: catalogUnit.optional(),
+  measurements: z.array(z.object({ name: requiredText('la característica', 80), value: decimal('La medida', -999999.999, 999999.999, 3), unit: catalogUnit }).strict()).max(30).optional(),
   finishes: z.array(z.object({
     name: requiredText('el acabado', 80),
     color: z.string().regex(/^#[0-9a-f]{6}$/i, 'El color del acabado no es válido.'),
@@ -62,6 +66,7 @@ const lot = z.object({
   receivedOn: calendarDate('Escribe una fecha de recepción válida.'),
   quantity: decimal('La cantidad', 0.001, 999999999.999, 3),
   unitCost: money('El costo unitario'),
+  unit: catalogUnit.optional(),
 }).strict();
 
 const photoLimit = 500_000;
@@ -93,8 +98,10 @@ export const catalogOperation = z.discriminatedUnion('kind', [
   }).strict(),
   z.object({ id: catalogId, kind: z.literal('add-lot'), lot, supplier: supplier.optional() }).strict(),
   z.object({ id: catalogId, kind: z.literal('set-art'), productId: catalogId, done: z.boolean() }).strict(),
+  z.object({ id: catalogId, kind: z.literal('save-unit'), name: catalogUnit }).strict(),
+  z.object({ id: catalogId, kind: z.literal('save-costing'), costing: recepcionCostingSchema }).strict(),
 ]).superRefine((operation, context) => {
-  if (operation.kind === 'set-art') return;
+  if (operation.kind === 'set-art' || operation.kind === 'save-unit' || operation.kind === 'save-costing') return;
   const newLot = operation.kind === 'add-lot' ? operation.lot : operation.firstLot;
   if (operation.supplier && operation.supplier.id !== newLot?.supplierId) {
     context.addIssue({ code: 'custom', path: ['supplier', 'id'], message: 'El proveedor no corresponde al lote.' });

@@ -34,6 +34,7 @@ function Navigator() {
         <Stack.Screen name="catalogo-pdf" />
         <Stack.Screen name="producto-formulario" options={{ gestureEnabled: false }} />
         <Stack.Screen name="producto-lote" options={{ gestureEnabled: false }} />
+        <Stack.Screen name="produccion" options={{ gestureEnabled: false }} />
       </Stack.Protected>
     </Stack>
   );

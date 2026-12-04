@@ -1,4 +1,5 @@
 import type { CatalogProduct } from './catalogTypes';
+import { DEFAULT_CATALOG_UNIT, productMeasurements } from './catalogUnits';
 
 export function catalogFileStem(name: string): string {
   return name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
@@ -9,16 +10,13 @@ export function buildCatalogTechnicalSheet(product: CatalogProduct, category?: s
   const lines = ['Ficha técnica', product.name];
   if (product.subtitle) lines.push(product.subtitle);
   if (category) lines.push(`Categoría: ${category}`);
+  lines.push(`Unidad: ${product.unit?.trim() || DEFAULT_CATALOG_UNIT}`);
   if (product.description) lines.push('', product.description);
   if (product.finishes.length) {
     lines.push('', 'Acabados', ...product.finishes.map(finish => `• ${finish.name} (${finish.color})`));
   }
-  const sizes = product.sizes.map(size => [
-    size.diameterCm === null ? '' : `Ø ${size.diameterCm} cm`,
-    size.powerW === null ? '' : `${size.powerW} W`,
-    size.measureMm === null ? '' : `${size.measureMm} mm`,
-  ].filter(Boolean).join(' · ')).filter(Boolean);
-  if (sizes.length) lines.push('', 'Tamaños y potencia', ...sizes.map(size => `• ${size}`));
+  const measurements = productMeasurements(product);
+  if (measurements.length) lines.push('', 'Medidas', ...measurements.map(item => `• ${item.name}: ${item.value} ${item.unit}`));
   if (product.tones.length) lines.push('', `Tonos de luz: ${product.tones.join(', ')}`);
   return lines.join('\n') + '\n';
 }

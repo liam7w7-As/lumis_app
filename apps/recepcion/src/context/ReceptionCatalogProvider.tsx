@@ -1,6 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { receptionCatalogApi, RECEPTION_API_URL } from '../lib/api';
 import { localCatalogDay } from '../lib/catalogDate';
+import { createCatalogId } from '../lib/catalogId';
+import { cleanCatalogUnit, validCatalogUnit } from '../lib/catalogUnits';
 import type { CatalogPdfDocument } from '../lib/catalogPdfFile';
 import { openCatalogStore } from '../lib/catalogStore';
 import { createCatalogSync, emptyCatalog, type CatalogSyncSnapshot } from '../lib/catalogSync';
@@ -15,6 +17,7 @@ interface CatalogContextValue extends CatalogSyncSnapshot {
   setPreview(document: CatalogPdfDocument | null): void;
   refresh(): Promise<void>;
   enqueue(operation: CatalogOperation): Promise<void>;
+  addUnit(name: string): Promise<void>;
   loadPhoto(productId: string, version: string): Promise<string | null>;
 }
 
@@ -90,8 +93,12 @@ function ScopedCatalogProvider({ children, token, scope, role }: {
   const loadPhoto = useCallback((productId: string, version: string) => (
     engine.current?.loadPhoto(productId, version) ?? Promise.resolve(null)
   ), []);
+  const addUnit = useCallback(async (name: string) => {
+    if (!validCatalogUnit(name)) throw new Error('Escribe una unidad de hasta 20 caracteres, sin saltos de línea.');
+    await enqueue({ id: createCatalogId(), kind: 'save-unit', name: cleanCatalogUnit(name) });
+  }, [enqueue]);
 
-  return <CatalogContext.Provider value={{ ...snapshot, preview, setPreview, refresh, enqueue, loadPhoto }}>
+  return <CatalogContext.Provider value={{ ...snapshot, preview, setPreview, refresh, enqueue, addUnit, loadPhoto }}>
     {children}
   </CatalogContext.Provider>;
 }

@@ -7,33 +7,49 @@ import { documentFileName } from '../../apps/mobile/src/lib/documentFileName';
 import { sampleBusiness, sampleFonts, sampleImages, sampleQuote, sampleSale } from './documentFixtures';
 import { canShowSalePaymentSummary } from '../../apps/mobile/src/lib/salePaymentSummary';
 
-test('los PDF usan COT/NV/NE, el cliente del documento y su número visible', () => {
-  for (const [kind, prefix] of [['quote', 'COT'], ['sale', 'NV'], ['delivery', 'NE']] as const)
-    assert.equal(documentFileName(kind, { id: 9, number: 435, clientName: 'UMSA' }), `${prefix}-UMSA-435.pdf`);
-  assert.equal(documentFileName('quote', { id: 12, clientName: ' UMsa ' }), 'COT-UMSA-12.pdf');
-  assert.equal(documentFileName('quote', { id: 1e12, number: 'P-device-4', clientName: 'UMSA' }), 'COT-UMSA-P-DEVICE-4.pdf');
-  assert.equal(documentFileName('quote', { id: 435, clientName: 'UMSA' }), 'COT-UMSA-435.pdf');
+test('la cotización de Lumis usa Cotizacion, conserva las mayúsculas del cliente y su número visible', () => {
+  assert.equal(documentFileName('quote', { id: 9, number: 58, clientName: 'David' }), 'Cotizacion-David-58.pdf');
+  assert.equal(documentFileName('quote', { id: 12, clientName: ' UMsa ' }), 'Cotizacion-UMsa-12.pdf');
+  assert.equal(documentFileName('quote', { id: 1e12, number: 'P-device-4', clientName: 'UMSA' }), 'Cotizacion-UMSA-P-DEVICE-4.pdf');
+  assert.equal(documentFileName('quote', { id: 435, clientName: 'UMSA' }), 'Cotizacion-UMSA-435.pdf');
   assert.equal(documentFileName('quote', { id: 435, clientName: 'Nombre del catálogo',
     clientDetails: { name: 'Nombre en esta cotización', phone: null, email: null, address: null, nit: null } }),
-  'COT-NOMBRE-EN-ESTA-COTIZACION-435.pdf');
+  'Cotizacion-Nombre-en-esta-cotizacion-435.pdf');
+  assert.equal(documentFileName('quote', { id: 58, client: { name: 'David', phone: null, email: null } }), 'Cotizacion-David-58.pdf');
+});
+
+test('Novaled conserva COT y las notas NV/NE conservan su formato en ambas variantes', () => {
+  assert.equal(documentFileName('quote', { id: 9, number: 58, clientName: 'David' }, 'novaled'), 'COT-DAVID-58.pdf');
+  for (const variant of ['lumis', 'novaled'] as const)
+    for (const [kind, prefix] of [['sale', 'NV'], ['delivery', 'NE']] as const)
+      assert.equal(documentFileName(kind, { id: 9, number: 435, clientName: 'UMsa' }, variant), `${prefix}-UMSA-435.pdf`);
 });
 
 test('nombres de archivo seguros, acotados y sin cliente conservan la identidad del documento', () => {
   assert.equal(documentFileName('sale', { id: 42, clientName: '  José / Peña: "A&B"  ' }), 'NV-JOSE-PENA-A-B-42.pdf');
-  for (const clientName of [null, '', '  ', '\\../:*?"<>|', '💜'])
+  assert.equal(documentFileName('quote', { id: 58, clientName: '  José / Peña: "A&B"  ' }), 'Cotizacion-Jose-Pena-A-B-58.pdf');
+  assert.equal(documentFileName('quote', { id: 58, clientName: 'Jose\u0301 Pen\u0303a' }), 'Cotizacion-Jose-Pena-58.pdf');
+  for (const clientName of [undefined, null, '', '  ', '\\../:*?"<>|\x00\x1f', '💜']) {
     assert.equal(documentFileName('delivery', { id: 7, clientName }), 'NE-SIN-CLIENTE-7.pdf');
-  const name = documentFileName('quote', { id: 435, clientName: '界'.repeat(500) });
-  assert.ok(Buffer.byteLength(name, 'utf8') < 255);
-  assert.ok(name.endsWith('-435.pdf'));
-  assert.ok(!/[\\/:*?"<>|\x00-\x1f]/.test(name));
+    assert.equal(documentFileName('quote', { id: 58, clientName }), 'Cotizacion-SIN-CLIENTE-58.pdf');
+  }
+  assert.equal(documentFileName('quote', { id: 58, number: '\\../:*?"<>|', clientName: 'David' }), 'Cotizacion-David-58.pdf');
+  for (const variant of ['lumis', 'novaled'] as const) for (const clientName of ['界'.repeat(500), 'a - '.repeat(500)]) {
+    const name = documentFileName('quote', { id: 435, number: 'N'.repeat(100), clientName }, variant);
+    assert.ok(Buffer.byteLength(name, 'utf8') < 255);
+    assert.ok(name.endsWith(`-${'N'.repeat(48)}.pdf`));
+    assert.ok(!/[\\/:*?"<>|\x00-\x1f]/.test(name));
+    assert.ok(!name.includes('--'));
+  }
 });
 
 type Element = { type: unknown; props: Record<string, any> };
-function screen(kind: 'quote' | 'sale' | 'delivery', novaled: boolean, online: boolean) {
+function screen(kind: 'quote' | 'sale' | 'delivery', novaled: boolean, online: boolean,
+  options: { pending?: number; quoteId?: number; quoteNumber?: number | string; downloadError?: string } = {}) {
   const downloads: { kind: string; fileName: string }[] = [];
   const jsx = (type: unknown, props: Record<string, unknown>) => ({ type, props });
-  const quote = { ...sampleQuote, number: online ? 435 : 'P-MOBILE-4', clientName: 'Otro cliente',
-    clientDetails: { name: 'UMSA', phone: null, email: null, address: null, nit: null } };
+  const quote = { ...sampleQuote, number: options.quoteNumber ?? (online ? 435 : 'P-MOBILE-4'), clientName: 'Otro cliente',
+    clientDetails: { name: 'David', phone: null, email: null, address: null, nit: null } };
   const sale = { ...sampleSale, number: 128, clientName: 'UMSA', clientDetails: undefined,
     deliverySnapshot: { id: 700, number: online ? 76 : 'P-MOBILE-5', clientName: 'Cliente de entrega', clientDetails: undefined } };
   const modules: Record<string, unknown> = {
@@ -57,27 +73,29 @@ function screen(kind: 'quote' | 'sale' | 'delivery', novaled: boolean, online: b
     '../lib/backend': { IS_NOVALED: novaled },
     '../lib/pdfFile': {
       downloadNovaledQuotePdf: async (_id: number, fileName: string) => {
-        downloads.push({ kind: 'quote', fileName }); return { uri: 'file:///cache/' + fileName, fileName, base64: 'pdf' };
+        downloads.push({ kind: 'quote', fileName });
+        if (options.downloadError) throw new Error(options.downloadError);
+        return { uri: 'file:///cache/' + fileName, fileName, base64: 'pdf' };
       },
       downloadNovaledPdf: async (type: string, _id: number, fileName: string) => {
         downloads.push({ kind: type, fileName }); return { uri: 'file:///cache/' + fileName, fileName, base64: 'pdf' };
       },
     },
-    '../offline/bridge': { getOfflineGateway: () => ({ status: () => ({ online, pending: 0 }) }) },
+    '../offline/bridge': { getOfflineGateway: () => ({ status: () => ({ online, pending: options.pending ?? 0 }) }) },
   };
   const name = kind === 'quote' ? 'QuotePreviewScreen' : 'DeliveryPreviewScreen';
   const source = readFileSync(new URL(`../../apps/mobile/src/screens/${name}.tsx`, import.meta.url), 'utf8');
   const { outputText } = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } });
   const exports: any = {};
   runInNewContext(outputText, { exports, require(key: string) { assert.ok(key in modules, key); return modules[key]; } });
-  const element = exports[name](kind === 'quote' ? { quoteId: 42 } : { saleId: 42, documentType: kind }) as Element;
+  const element = exports[name](kind === 'quote' ? { quoteId: options.quoteId ?? 42 } : { saleId: 42, documentType: kind }) as Element;
   return { downloads, load: () => (kind === 'quote' ? element : element.props.children[0]).props.loadDocument('session') };
 }
 
 for (const novaled of [false, true]) for (const online of [false, true]) for (const kind of ['quote', 'sale', 'delivery'] as const)
   test(`${novaled ? 'Novaled' : 'Lumis'} ${kind} ${online ? 'online' : 'offline'} prepara el archivo con el cliente y número del PDF`, async () => {
     const app = screen(kind, novaled, online), result = await app.load();
-    const expected = kind === 'quote' ? `COT-UMSA-${online ? '435' : 'P-MOBILE-4'}.pdf`
+    const expected = kind === 'quote' ? `${novaled ? 'COT-DAVID' : 'Cotizacion-David'}-${online ? '435' : 'P-MOBILE-4'}.pdf`
       : kind === 'sale' ? 'NV-UMSA-128.pdf' : `NE-CLIENTE-DE-ENTREGA-${online ? '76' : 'P-MOBILE-5'}.pdf`;
     assert.equal(result.fileName, expected);
     if (novaled && online) {
@@ -89,7 +107,19 @@ for (const novaled of [false, true]) for (const online of [false, true]) for (co
     }
   });
 
-test('el PDF generado y el descargado se guardan realmente con el nombre COT/NV/NE que se comparte', async () => {
+for (const novaled of [false, true]) for (const [mode, online, options] of [
+  ['offline', false, {}], ['pendiente de sincronizar', true, { pending: 1 }],
+  ['registro local', true, { quoteId: 1e12 + 1 }], ['pérdida de conexión', true, { downloadError: 'Network request failed' }],
+] as const) test(`${novaled ? 'Novaled' : 'Lumis'} conserva el nombre de cotización al usar la copia local (${mode})`, async () => {
+  const app = screen('quote', novaled, online, { ...options, quoteNumber: 58 });
+  const result = await app.load();
+  assert.equal(result.fileName, novaled ? 'COT-DAVID-58.pdf' : 'Cotizacion-David-58.pdf');
+  assert.ok(result.html);
+  assert.equal(result.pdf, undefined);
+  assert.equal(app.downloads.length, novaled && mode === 'pérdida de conexión' ? 1 : 0);
+});
+
+test('el PDF generado y el descargado se guardan realmente con el nombre que se comparte', async () => {
   const files = new Map<string, Buffer>();
   const bytes = Buffer.from('%PDF-1.7\nDocumento de prueba\n%%EOF');
   class Directory {

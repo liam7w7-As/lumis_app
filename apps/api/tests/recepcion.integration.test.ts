@@ -173,7 +173,7 @@ test('Recepción inicia sesión con su rol, sincroniza sus datos y aísla cada e
     await send({ ...registerProduct, createdOn: '2026-02-30' }, admin.token, 400);
     await send({ ...registerProduct, firstLot: { ...initialLot, receivedOn: '2026-02-30' } }, admin.token, 400);
     await send({ ...registerProduct, supplier: undefined }, admin.token, 404);
-    assert.deepEqual(await read(), { role: 'admin', categories: [], suppliers: [], products: [], lots: [] });
+    assert.deepEqual(await read(), { role: 'admin', categories: [], suppliers: [], products: [], lots: [], units: [], costings: [] });
 
     assert.deepEqual(await send(registerProduct), { ok: true });
     assert.deepEqual(await send(registerProduct), { ok: true });
@@ -190,15 +190,15 @@ test('Recepción inicia sesión con su rol, sincroniza sus datos y aísla cada e
     const data = await read();
     assert.deepEqual(data.categories, [category]);
     assert.deepEqual(data.suppliers, [supplier]);
-    assert.deepEqual(data.products, [{ ...product, createdOn, artDone: false, photoVersion: registerProduct.id }]);
-    assert.deepEqual(data.lots, [secondLot, initialLot]);
+    assert.deepEqual(data.products, [{ ...product, unit: 'Unidad', measurements: [], createdOn, artDone: false, photoVersion: registerProduct.id }]);
+    assert.deepEqual(data.lots, [secondLot, initialLot].map(lot => ({ ...lot, unit: 'Unidad' })));
     const weightedCost = data.lots.reduce((sum: number, lot: typeof initialLot) => sum + lot.quantity * lot.unitCost, 0);
     const received = data.lots.reduce((sum: number, lot: typeof initialLot) => sum + lot.quantity, 0);
     assert.equal(weightedCost / received, 32);
 
     const edit = { id: randomUUID(), kind: 'save-product', product: { ...product, name: 'Plafón para sala', salePrice: 46.1 } };
     await send(edit);
-    assert.deepEqual((await read()).products, [{ ...edit.product, createdOn, artDone: false, photoVersion: registerProduct.id }]);
+    assert.deepEqual((await read()).products, [{ ...edit.product, unit: 'Unidad', measurements: [], createdOn, artDone: false, photoVersion: registerProduct.id }]);
     assert.deepEqual(await call(photoPath, 200, { token: admin.token }), { base64: photo, version: registerProduct.id });
     const replacePhoto = { ...edit, id: randomUUID(), photo };
     await send(replacePhoto);
@@ -212,7 +212,7 @@ test('Recepción inicia sesión con su rol, sincroniza sus datos y aísla cada e
     assert.deepEqual(designerView.lots, []);
     assert.deepEqual(await call(photoPath, 200, { token: designer.token }), { base64: photo, version: replacePhoto.id });
 
-    assert.deepEqual(await read(adminB.token), { role: 'admin', categories: [], suppliers: [], products: [], lots: [] });
+    assert.deepEqual(await read(adminB.token), { role: 'admin', categories: [], suppliers: [], products: [], lots: [], units: [], costings: [] });
     await call(photoPath, 404, { token: adminB.token });
     await send(registerLot, adminB.token, 404);
     await call(photoPath, 401);
@@ -247,6 +247,60 @@ test('Recepción inicia sesión con su rol, sincroniza sus datos y aísla cada e
     await send({ ...registerLot, id: randomUUID(), lot: { ...legacyLot, id: randomUUID(), receivedOn: '2026-10-04' } });
     await send(legacyOperation);
     assert.equal((await legacyInCatalog()).createdOn, legacyLot.receivedOn);
+  });
+
+  await t.test('sincroniza unidades y costos, conserva medidas y evita mezclar unidades del PPP', async () => {
+    const catalog = prefix + '/catalog';
+    const read = (token = admin.token) => call(catalog, 200, { token });
+    const send = (body: unknown, token = admin.token, status = 200) => call(catalog + '/sync', status, { method: 'POST', token, body });
+    const unitOperation = { id: randomUUID(), kind: 'save-unit', name: 'Fardo' };
+    await send(unitOperation, designer.token, 403);
+    await send(unitOperation);
+    await send(unitOperation);
+    await send({ ...unitOperation, id: randomUUID(), name: 'FARDO' });
+    await send({ ...unitOperation, id: randomUUID(), name: 'x'.repeat(21) }, admin.token, 400);
+    assert.equal((await read()).units.filter((name: string) => name.toLowerCase() === 'fardo').length, 1);
+
+    const initial = await read();
+    const source = initial.products[0];
+    const image = await call(catalog + '/products/' + source.id + '/photo', 200, { token: admin.token });
+    const product = { id: randomUUID(), name: 'Harina', subtitle: '', description: '', categoryId: source.categoryId,
+      finishes: [], sizes: [], tones: [], salePrice: 8, unit: 'Kg',
+      measurements: [{ name: 'Peso del saco', value: 25, unit: 'Kg' }, { name: 'Temperatura', value: -5.5, unit: '°C' }] };
+    const lot = { id: randomUUID(), productId: product.id, supplierId: initial.suppliers[0].id,
+      receivedOn: '2026-12-04', quantity: 10, unitCost: 2.5, unit: 'Kg' };
+    const register = { id: randomUUID(), kind: 'save-product', product, photo: image.base64, firstLot: lot };
+    await send({ ...register, firstLot: { ...lot, unit: 'Caja' } }, admin.token, 400);
+    assert.equal((await read()).products.some((item: { id: string }) => item.id === product.id), false);
+    await send(register);
+    await send({ id: randomUUID(), kind: 'add-lot', lot: { ...lot, id: randomUUID(), quantity: 5, unitCost: 4, unit: 'Caja' } }, admin.token, 400);
+    await send({ id: randomUUID(), kind: 'add-lot', lot: { ...lot, id: randomUUID(), quantity: 5, unitCost: 4 } });
+    await send({ id: randomUUID(), kind: 'save-product', product: { ...product, unit: 'Litro' } }, admin.token, 400);
+    const { unit: _unit, measurements: _measurements, ...legacyProduct } = product;
+    await send({ id: randomUUID(), kind: 'save-product', product: { ...legacyProduct, description: 'Actualizado desde una versión anterior' } });
+    const updated = (await read()).products.find((item: { id: string }) => item.id === product.id);
+    assert.equal(updated.unit, 'Kg');
+    assert.deepEqual(updated.measurements, product.measurements);
+
+    const costing = { id: randomUUID(), name: 'Pan artesanal', quantityProduced: 4, unit: 'Unidad',
+      materials: [{ id: randomUUID(), name: 'Harina', productId: product.id, quantity: 2, unit: 'Kg', unitCost: 3 }],
+      labor: [{ id: randomUUID(), name: 'Trabajo', amount: 4 }],
+      expenses: [{ id: randomUUID(), name: 'Energía', amount: 2 }] };
+    const operation = { id: randomUUID(), kind: 'save-costing', costing };
+    await send(operation, designer.token, 403);
+    await send({ ...operation, costing: { ...costing, totals: { total: 0 } } }, admin.token, 400);
+    await send(operation);
+    await send(operation);
+    const saved = await read();
+    assert.equal(saved.costings.length, 1);
+    assert.deepEqual(saved.costings[0].totals, { materials: 6, labor: 4, expenses: 2, total: 12, unitCost: 3 });
+    assert.deepEqual((await read(designer.token)).costings, []);
+    await send({ ...operation, id: randomUUID(), costing: { ...costing, quantityProduced: 6 } });
+    assert.equal((await read()).costings[0].totals.unitCost, 2);
+    assert.equal((await read()).lots.length, saved.lots.length, 'Calcular producción no registra ni consume lotes.');
+    await send({ ...operation, id: randomUUID() }, adminB.token, 400);
+    assert.deepEqual((await read(adminB.token)).costings, []);
+    assert.deepEqual((await read(adminB.token)).units, []);
   });
 
   await t.test('la lectura de fichas exige administrador, aísla empresas y recupera reintentos sin duplicar llamadas de IA', async () => {

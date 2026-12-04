@@ -4,6 +4,8 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { filterDraft, normalizeCatalogText, parseCatalogFilters } from '../lib/catalogFilters';
 import type { CatalogExport, CatalogExportOptions, CatalogFilters } from '../lib/catalogFilters';
 import type { CatalogProduct, CatalogSnapshot } from '../lib/catalogTypes';
+import { catalogDayFromDisplay, catalogDayToDisplay } from '../lib/catalogDate';
+import { CatalogDateField } from './CatalogDateField';
 import { Heading, Muted } from './catalogUi';
 import { Button, colors, describeError, Field, Notice } from './ReceptionScreens';
 import { fonts } from './designTokens';
@@ -122,10 +124,10 @@ export function CatalogFilterSheet({ catalog, filters, admin, scale, onApply, on
       <View style={styles.group}>
         <Heading scale={scale}>Fecha de registro</Heading>
         <View style={styles.fields}>
-          <View style={[styles.field, scale > 1.12 && styles.fieldWide]}><Field label="Fecha desde" placeholder="DD/MM/AAAA" value={draft.from}
-            maxLength={10} scale={scale} onChangeText={from => setDraft(current => ({ ...current, from }))} /></View>
-          <View style={[styles.field, scale > 1.12 && styles.fieldWide]}><Field label="Fecha hasta" placeholder="DD/MM/AAAA" value={draft.to}
-            maxLength={10} scale={scale} onChangeText={to => setDraft(current => ({ ...current, to }))} /></View>
+          <View style={styles.fieldWide}><CatalogDateField label="Fecha desde" value={catalogDayFromDisplay(draft.from) ?? ''}
+            scale={scale} optionalClear onChange={iso => { setDraft(current => ({ ...current, from: catalogDayToDisplay(iso) })); setError(undefined); }} /></View>
+          <View style={styles.fieldWide}><CatalogDateField label="Fecha hasta" value={catalogDayFromDisplay(draft.to) ?? ''}
+            scale={scale} optionalClear onChange={iso => { setDraft(current => ({ ...current, to: catalogDayToDisplay(iso) })); setError(undefined); }} /></View>
         </View>
       </View>
       <View style={styles.group}>

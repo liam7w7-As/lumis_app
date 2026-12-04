@@ -3,7 +3,7 @@ import { useFocusEffect } from 'expo-router';
 import { BackHandler, Image, Keyboard, StyleSheet, Text, View } from 'react-native';
 import { createCatalogId } from '../lib/catalogId';
 import { CATALOG_LIMITS } from '../lib/catalogTypes';
-import type { CatalogAddLotOperation, CatalogCategory, CatalogLot, CatalogProduct, CatalogProductInput, CatalogSaveProductOperation, CatalogSupplier } from '../lib/catalogTypes';
+import type { CatalogAddLotOperation, CatalogCategory, CatalogLot, CatalogProduct, CatalogSaveProductOperation, CatalogSupplier } from '../lib/catalogTypes';
 import type { ReceptionUser } from '../lib/types';
 import { Card, CatalogDialog, CatalogField, FormFrame, Heading, Muted, ProductPhotoBox } from './catalogUi';
 import type { RenderCatalogPhoto } from './catalogUi';
@@ -14,8 +14,12 @@ import { sheetFormValues, type ReceptionSheet } from '../lib/catalogSheet';
 import { ProductScanEntry, type SheetReaderProps } from './ProductScanEntry';
 import { useReceptionVoice } from '../context/ReceptionVoiceProvider';
 import { fonts } from './designTokens';
+import { DEFAULT_CATALOG_UNIT, parseMeasurements, productMeasurements, validCatalogUnit } from '../lib/catalogUnits';
+import { CatalogUnitField } from './CatalogUnitField';
+import { CatalogDateField } from './CatalogDateField';
+import { catalogDayFromDisplay, catalogDayToDisplay } from '../lib/catalogDate';
 
-type Errors = Partial<Record<'name' | 'category' | 'sizes' | 'supplier' | 'quantity' | 'unitCost' | 'receivedOn' | 'salePrice' | 'photo', string>>;
+type Errors = Partial<Record<'name' | 'category' | 'unit' | 'sizes' | 'supplier' | 'quantity' | 'unitCost' | 'receivedOn' | 'salePrice' | 'photo', string>>;
 type LotDraft = { supplier: Choice<CatalogSupplier> | null; quantity: string; unitCost: string; receivedOn: string };
 type PhotoSource = 'camera' | 'library';
 
@@ -52,20 +56,13 @@ function validateLot(draft: LotDraft, errors: Errors): Omit<CatalogLot, 'id' | '
   if (!supplierId) errors.supplier = 'Selecciona o agrega un proveedor.';
   if (quantity === null || quantity <= 0) errors.quantity = 'Ingresa una cantidad mayor que cero con hasta tres decimales.';
   if (unitCost === null) errors.unitCost = 'Ingresa un costo válido con hasta dos decimales.';
-  if (!receivedOn) errors.receivedOn = 'Ingresa una fecha válida en formato DD/MM/AAAA.';
+  if (!receivedOn) errors.receivedOn = 'Selecciona una fecha válida.';
   if (!supplierId || quantity === null || quantity <= 0 || unitCost === null || !receivedOn) return null;
   return { supplierId, quantity, unitCost, receivedOn };
 }
 
 function parseSizes(draft: SizeDraft[]) {
-  const sizes: CatalogProductInput['sizes'] = [];
-  for (const { diameterCm, powerW, measureMm } of draft) {
-    if (![diameterCm, powerW, measureMm].some(value => value.trim())) continue;
-    const values = [diameterCm, powerW, measureMm].map(value => value.trim() ? decimal(value, CATALOG_LIMITS.technicalValue, 3) : null);
-    if ([diameterCm, powerW, measureMm].some((value, index) => value.trim() && (values[index] ?? 0) <= 0)) return null;
-    sizes.push({ diameterCm: values[0], powerW: values[1], measureMm: values[2] });
-  }
-  return sizes;
+  return parseMeasurements(draft);
 }
 
 function useExitForm(onBack: () => void, hasChanges: boolean, busy: boolean, scale: number) {
@@ -92,7 +89,7 @@ function useExitForm(onBack: () => void, hasChanges: boolean, busy: boolean, sca
   return { exit, dialog };
 }
 
-function LotFields({ draft, suppliers, update, errors, scale, disabled, detected }: {
+function LotFields({ draft, suppliers, update, errors, scale, disabled, detected, unit }: {
   draft: LotDraft;
   suppliers: readonly CatalogSupplier[];
   update: (next: LotDraft) => void;
@@ -100,17 +97,18 @@ function LotFields({ draft, suppliers, update, errors, scale, disabled, detected
   scale: number;
   disabled: boolean;
   detected?: ReadonlySet<string>;
+  unit: string;
 }) {
   return (
     <>
       <SupplierField suppliers={suppliers} value={draft.supplier} onChange={supplier => update({ ...draft, supplier })} error={errors.supplier} scale={scale} disabled={disabled} detected={detected?.has('supplier')} />
-      <CatalogField label="Fecha de recepción" value={draft.receivedOn} onChangeText={receivedOn => update({ ...draft, receivedOn })} placeholder="DD/MM/AAAA" maxLength={10} error={errors.receivedOn} scale={scale} editable={!disabled} />
+      <CatalogDateField label="Fecha de recepción" value={catalogDayFromDisplay(draft.receivedOn) ?? ''} onChange={iso => update({ ...draft, receivedOn: catalogDayToDisplay(iso) })} error={errors.receivedOn} scale={scale} disabled={disabled} />
       <View style={styles.numericFields}>
         <View style={styles.numericCell}>
-          <CatalogField label="Cantidad recibida" value={draft.quantity} onChangeText={quantity => update({ ...draft, quantity })} keyboardType="decimal-pad" maxLength={13} error={errors.quantity} scale={scale} editable={!disabled} detected={detected?.has('quantity')} />
+          <CatalogField label={`Cantidad recibida (${unit})`} value={draft.quantity} onChangeText={quantity => update({ ...draft, quantity })} keyboardType="decimal-pad" maxLength={13} error={errors.quantity} scale={scale} editable={!disabled} detected={detected?.has('quantity')} />
         </View>
         <View style={styles.numericCell}>
-          <CatalogField label="Costo por unidad (Bs.)" value={draft.unitCost} onChangeText={unitCost => update({ ...draft, unitCost })} keyboardType="decimal-pad" maxLength={13} error={errors.unitCost} scale={scale} editable={!disabled} detected={detected?.has('unitCost')} />
+          <CatalogField label={`Costo por ${unit} (Bs.)`} value={draft.unitCost} onChangeText={unitCost => update({ ...draft, unitCost })} keyboardType="decimal-pad" maxLength={13} error={errors.unitCost} scale={scale} editable={!disabled} detected={detected?.has('unitCost')} />
         </View>
       </View>
     </>
@@ -119,14 +117,16 @@ function LotFields({ draft, suppliers, update, errors, scale, disabled, detected
 
 const stepNames = ['Datos básicos', 'Características', 'Precios y recepción', 'Foto del producto'];
 const stepFields: (keyof Errors)[][] = [
-  ['name', 'category'], ['sizes'], ['supplier', 'quantity', 'unitCost', 'receivedOn', 'salePrice'], ['photo'],
+  ['name', 'category', 'unit'], ['sizes'], ['supplier', 'quantity', 'unitCost', 'receivedOn', 'salePrice'], ['photo'],
 ];
 
-export function ProductFormScreen({ user, product, categories, suppliers, renderPhoto, onPickPhoto, onSave, onBack, online, onReadSheet }: SheetReaderProps & {
+export function ProductFormScreen({ user, product, categories, suppliers, units, onAddUnit, renderPhoto, onPickPhoto, onSave, onBack, online, onReadSheet }: SheetReaderProps & {
   user: ReceptionUser;
   product?: CatalogProduct;
   categories: readonly CatalogCategory[];
   suppliers: readonly CatalogSupplier[];
+  units: readonly string[];
+  onAddUnit(name: string): Promise<void>;
   renderPhoto?: RenderCatalogPhoto;
   onPickPhoto: (source: PhotoSource) => Promise<string | null>;
   onSave: (operation: CatalogSaveProductOperation) => Promise<void>;
@@ -139,18 +139,16 @@ export function ProductFormScreen({ user, product, categories, suppliers, render
   const [name, setName] = useState(product?.name ?? '');
   const [subtitle, setSubtitle] = useState(product?.subtitle ?? '');
   const [description, setDescription] = useState(product?.description ?? '');
+  const [unit, setUnit] = useState(product?.unit ?? DEFAULT_CATALOG_UNIT);
   const [category, setCategory] = useState<Choice<CatalogCategory> | null>(() => {
     const value = categories.find(item => item.id === product?.categoryId);
     return value ? { value, created: false } : null;
   });
   const [finishes, setFinishes] = useState(product?.finishes ?? []);
   const [tones, setTones] = useState(product?.tones ?? []);
-  const [sizes, setSizes] = useState<SizeDraft[]>(() => product?.sizes.map((size, index) => ({
-    key: index.toString(),
-    diameterCm: size.diameterCm?.toString() ?? '',
-    powerW: size.powerW?.toString() ?? '',
-    measureMm: size.measureMm?.toString() ?? '',
-  })) ?? []);
+  const [sizes, setSizes] = useState<SizeDraft[]>(() => product ? productMeasurements(product).map((size, index) => ({
+    key: index.toString(), name: size.name, value: String(size.value), unit: size.unit,
+  })) : []);
   const [photo, setPhoto] = useState<string>();
   const [salePrice, setSalePrice] = useState(product?.salePrice?.toString() ?? '');
   const [draft, setDraft] = useState(createLotDraft);
@@ -174,7 +172,8 @@ export function ProductFormScreen({ user, product, categories, suppliers, render
   function applySheet(sheet: ReceptionSheet, selectedPhoto: string) {
     const values = sheetFormValues(sheet, categories, suppliers, createCatalogId);
     setName(values.name); setSubtitle(values.subtitle); setDescription(values.description);
-    setCategory(values.category); setFinishes(values.finishes); setSizes(values.sizes); setTones(values.tones);
+    setCategory(values.category); setFinishes(values.finishes); setSizes(values.measurements); setTones(values.tones);
+    setUnit(values.unit || DEFAULT_CATALOG_UNIT);
     setSalePrice(values.salePrice); setDraft(previous => ({ ...previous, supplier: values.supplier,
       unitCost: values.unitCost, quantity: values.quantity }));
     setPhoto(selectedPhoto); setChanged(true); setUnresolved(values.unresolved);
@@ -209,11 +208,12 @@ export function ProductFormScreen({ user, product, categories, suppliers, render
     const lot = product ? null : validateLot(draft, problems);
     if (!name.trim()) problems.name = 'Escribe el nombre del producto.';
     if (!category) problems.category = 'Selecciona o agrega una categoría.';
-    if (!parsedSizes) problems.sizes = 'Revisa los tamaños. Usa valores mayores que cero con hasta tres decimales.';
+    if (!validCatalogUnit(unit)) problems.unit = 'Selecciona una unidad de medida válida.';
+    if (!parsedSizes) problems.sizes = 'Revisa el valor y la unidad de cada medida. Usa hasta tres decimales.';
     if (parsedPrice === null) problems.salePrice = 'Ingresa un precio de venta válido con hasta dos decimales.';
     if (!photo && !product?.photoVersion) problems.photo = 'Toma una foto o elige una de la galería.';
     const blockedStep = [
-      !!(problems.name || problems.category),
+      !!(problems.name || problems.category || problems.unit),
       !!problems.sizes,
       !!(problems.supplier || problems.quantity || problems.unitCost || problems.receivedOn || problems.salePrice),
       !!problems.photo,
@@ -240,9 +240,9 @@ export function ProductFormScreen({ user, product, categories, suppliers, render
       await onSave({
         id: createCatalogId(),
         kind: 'save-product',
-        product: { id, name: name.trim(), subtitle: subtitle.trim(), description: description.trim(), categoryId: category.value.id, finishes, sizes: parsedSizes, tones, salePrice: parsedPrice },
+        product: { id, name: name.trim(), subtitle: subtitle.trim(), description: description.trim(), categoryId: category.value.id, unit, measurements: parsedSizes, finishes, sizes: [], tones, salePrice: parsedPrice },
         photo,
-        firstLot: lot ? { ...lot, productId: id, id: createCatalogId() } : undefined,
+        firstLot: lot ? { ...lot, productId: id, id: createCatalogId(), unit } : undefined,
         category: category.created ? category.value : undefined,
         supplier: lot && draft.supplier?.created ? draft.supplier.value : undefined,
       });
@@ -294,13 +294,15 @@ export function ProductFormScreen({ user, product, categories, suppliers, render
         <Card>
           <CatalogField label="Nombre del producto" value={name} onChangeText={change(setName, 'name')} maxLength={120} error={errors.name} scale={scale} detected={detected.has('name')} />
           <CategoryField categories={categories} value={category} onChange={change(setCategory, 'category')} scale={scale} error={errors.category} detected={detected.has('category')} />
+          <CatalogUnitField units={units} value={unit} onChange={change(setUnit, 'unit')} onAdd={onAddUnit} scale={scale} error={errors.unit} disabled={!!product || editingDisabled} />
+          {!!product && <Muted scale={scale}>Sus lotes recibidos utilizan esta unidad.</Muted>}
           <CatalogField label="Subtítulo (opcional)" value={subtitle} onChangeText={change(setSubtitle, 'subtitle')} maxLength={160} scale={scale} detected={detected.has('subtitle')} />
           <CatalogField label="Descripción (opcional)" value={description} onChangeText={change(setDescription, 'description')} multiline textAlignVertical="top" style={styles.descriptionInput} maxLength={3000} scale={scale} detected={detected.has('description')} />
         </Card>
       )}
       {step === 1 && <>
         {unresolved.length > 0 && <Notice message={`Elige el color de los acabados detectados antes de añadirlos. ${unresolved.join(', ')}`} scale={scale} tone="warning" />}
-        <TechnicalEditor scale={scale} finishes={finishes} onFinishes={change(setFinishes, 'finishes')} sizes={sizes} onSizes={change(setSizes, 'sizes')} sizeError={errors.sizes} tones={tones} onTones={change(setTones, 'tones')} detected={detected} />
+        <TechnicalEditor scale={scale} finishes={finishes} onFinishes={change(setFinishes, 'finishes')} sizes={sizes} onSizes={change(setSizes, 'sizes')} sizeError={errors.sizes} tones={tones} onTones={change(setTones, 'tones')} detected={detected} units={units} onAddUnit={onAddUnit} />
       </>}
       {step === 2 && (
         <>
@@ -312,10 +314,10 @@ export function ProductFormScreen({ user, product, categories, suppliers, render
                 for (const field of ['supplier', 'quantity', 'unitCost'] as const) if (next[field] !== draft[field]) remaining.delete(field);
                 return remaining;
               });
-            }} errors={errors} scale={scale} disabled={editingDisabled} detected={detected} />
+            }} errors={errors} scale={scale} disabled={editingDisabled} detected={detected} unit={unit} />
           </Card>}
           <Card>
-            <CatalogField label="Precio de venta (Bs.)" value={salePrice} onChangeText={change(setSalePrice, 'salePrice')} keyboardType="decimal-pad" maxLength={13} error={errors.salePrice} scale={scale} detected={detected.has('salePrice')} />
+            <CatalogField label={`Precio de venta por ${unit} (Bs.)`} value={salePrice} onChangeText={change(setSalePrice, 'salePrice')} keyboardType="decimal-pad" maxLength={13} error={errors.salePrice} scale={scale} detected={detected.has('salePrice')} />
             {price !== null && cost !== null && price < cost && <Notice tone="warning" message="El precio de venta es menor que el costo del lote. Puedes guardarlo si es correcto." scale={scale} />}
           </Card>
         </>
@@ -365,7 +367,7 @@ export function LotFormScreen({ user, product, suppliers, onSave, onBack }: {
     busy.current = true;
     setSaving(true);
     try {
-      await onSave({ id: createCatalogId(), kind: 'add-lot', lot: { ...lot, id: createCatalogId(), productId: product.id }, supplier: draft.supplier?.created ? draft.supplier.value : undefined });
+      await onSave({ id: createCatalogId(), kind: 'add-lot', lot: { ...lot, id: createCatalogId(), productId: product.id, unit: product.unit ?? DEFAULT_CATALOG_UNIT }, supplier: draft.supplier?.created ? draft.supplier.value : undefined });
     } catch (cause) {
       setError(describeError(cause, 'No se pudo guardar el lote en este dispositivo.'));
     } finally {
@@ -383,7 +385,7 @@ export function LotFormScreen({ user, product, suppliers, onSave, onBack }: {
     )}>
       <Title title="Registrar lote" description={product.name} scale={scale} />
       <Card>
-        <LotFields draft={draft} suppliers={suppliers} update={next => { setDraft(next); setChanged(true); }} errors={errors} scale={scale} disabled={saving} />
+        <LotFields draft={draft} suppliers={suppliers} update={next => { setDraft(next); setChanged(true); }} errors={errors} scale={scale} disabled={saving} unit={product.unit ?? DEFAULT_CATALOG_UNIT} />
         {cost !== null && product.salePrice != null && product.salePrice < cost && <Notice tone="warning" message="El costo del lote supera el precio de venta actual. Puedes guardar el lote y ajustar el precio en el producto." scale={scale} />}
       </Card>
       {error && <Notice message={error} scale={scale} />}

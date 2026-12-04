@@ -86,7 +86,12 @@ export function receptionCatalogApi(token: string, role: ReceptionUser['role']) 
         throw new ReceptionApiError(502, 'Lumis devolvió un catálogo incompleto.');
       }
       if (data.role !== role) throw new ReceptionApiError(403, 'Tu rol de Recepción cambió.');
-      return { products: data.products, categories: data.categories, suppliers: data.suppliers, lots: data.lots };
+      if ((data.units !== undefined && (!Array.isArray(data.units) || !data.units.every((unit: unknown) => typeof unit === 'string'))) ||
+          (data.costings !== undefined && !Array.isArray(data.costings))) {
+        throw new ReceptionApiError(502, 'Lumis devolvió unidades o cálculos incompletos.');
+      }
+      return { products: data.products, categories: data.categories, suppliers: data.suppliers, lots: data.lots,
+        units: data.units ?? [], costings: role === 'admin' ? data.costings ?? [] : [] };
     },
     async apply(operation: CatalogOperation): Promise<void> {
       const data = await request('/catalog/sync', {

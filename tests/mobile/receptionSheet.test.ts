@@ -20,6 +20,11 @@ test('los datos leídos quedan editables, ausencias vacías, cero explícito y s
   assert.equal(values.unitCost, '');
   assert.equal(values.salePrice, '0');
   assert.equal(values.quantity, '');
+  assert.equal(values.unit, '');
+  assert.deepEqual(values.measurements, [
+    { key: 'new-id', name: 'Diámetro', value: '28', unit: 'cm' },
+    { key: 'new-id', name: 'Potencia', value: '36', unit: 'W' },
+  ]);
   assert.deepEqual(values.category, { value: category, created: false });
   assert.deepEqual(values.supplier, { value: supplier, created: false });
   assert.deepEqual(values.finishes, [{ name: 'Negro', color: '#202025' }]);
@@ -37,6 +42,30 @@ test('un proveedor nuevo conserva datos presentes y deja vacíos los ausentes, s
   assert.equal(absent.supplier, null);
   assert.equal(absent.category, null);
   assert.deepEqual(absent.sizes, []);
+  assert.deepEqual(absent.measurements, []);
+  assert.equal(absent.unit, '');
+});
+
+test('las unidades y características genéricas se convierten en borradores editables sin conversiones ni duplicados históricos', () => {
+  let id = 0;
+  const input: ReceptionSheet = { ...sheet, unit: ' Caja ', measurements: [
+    { name: 'Temperatura mínima', value: -12.5, unit: '°C' },
+    { name: 'Diámetro', value: 28, unit: 'cm' },
+    { name: 'Peso', value: 0, unit: 'kg' },
+    { name: 'Longitud', value: 1.25, unit: 'm' },
+  ] };
+  const values = sheetFormValues(input, [], [], () => `row-${++id}`);
+  assert.equal(values.unit, 'Caja');
+  assert.deepEqual(values.measurements.map(({ name, value, unit }) => ({ name, value, unit })), [
+    { name: 'Temperatura mínima', value: '-12.5', unit: '°C' },
+    { name: 'Diámetro', value: '28', unit: 'cm' },
+    { name: 'Peso', value: '0', unit: 'kg' },
+    { name: 'Longitud', value: '1.25', unit: 'm' },
+    { name: 'Potencia', value: '36', unit: 'W' },
+  ]);
+  assert.equal(new Set(values.measurements.map(item => item.key)).size, values.measurements.length);
+  assert.equal(values.sizes[0].diameterCm, '28', 'Los tamaños anteriores siguen disponibles para otros consumidores.');
+  assert.equal(input.measurements?.[0].value, -12.5, 'La ficha original conserva sus cifras.');
 });
 
 test('el cliente valida la respuesta antes de aplicarla al formulario', () => {
@@ -44,4 +73,14 @@ test('el cliente valida la respuesta antes de aplicarla al formulario', () => {
   for (const value of [null, {}, { ...sheet, sizes: [null] }, { ...sheet, tones: null },
     { ...sheet, unitCost: 'null' }, { ...sheet, quantity: Infinity }, { ...sheet, supplier: {} },
     { ...sheet, finishes: [{ name: 'Negro', color: 'not-a-color' }] }]) assert.equal(isReceptionSheet(value), false);
+  assert.equal(isReceptionSheet({ ...sheet, unit: null, measurements: [] }), true);
+  assert.equal(isReceptionSheet({ ...sheet, unit: 'kg', measurements: [{ name: 'Temperatura', value: -2.75, unit: '°C' }] }), true);
+  const measurement = { name: 'Peso', value: 1, unit: 'kg' };
+  for (const invalid of [
+    { unit: 5 }, { unit: 'x'.repeat(21) }, { unit: 'kg\n' }, { measurements: null },
+    { measurements: [null] }, { measurements: Array(31).fill(measurement) },
+    ...[{ value: -1000000 }, { value: 1000000 }, { value: 1.2345 }, { value: Infinity }, { value: '1' },
+      { name: '' }, { name: 'x'.repeat(81) }, { unit: '' }, { unit: 'null' }, { unit: 'x'.repeat(21) }, { unit: 'k\ng' }]
+      .map(changes => ({ measurements: [{ ...measurement, ...changes }] })),
+  ]) assert.equal(isReceptionSheet({ ...sheet, ...invalid }), false, JSON.stringify(invalid));
 });

@@ -1,3 +1,5 @@
+import type { ProductionCostDraft, ProductionCosting } from './productionCost';
+
 export interface CatalogCategory {
   id: string;
   name: string;
@@ -18,6 +20,8 @@ export interface CatalogProductInput {
   subtitle: string;
   description: string;
   categoryId: string;
+  unit?: string;
+  measurements?: { name: string; value: number; unit: string }[];
   finishes: { name: string; color: string }[];
   sizes: { diameterCm: number | null; powerW: number | null; measureMm: number | null }[];
   tones: string[];
@@ -38,6 +42,7 @@ export interface CatalogLot {
   receivedOn: string;
   quantity: number;
   unitCost: number;
+  unit?: string;
 }
 
 export interface CatalogSnapshot {
@@ -45,6 +50,8 @@ export interface CatalogSnapshot {
   suppliers: CatalogSupplier[];
   products: CatalogProduct[];
   lots: CatalogLot[];
+  units?: string[];
+  costings?: ProductionCosting[];
 }
 
 export interface CatalogSaveProductOperation {
@@ -72,7 +79,9 @@ export interface CatalogSetArtOperation {
   done: boolean;
 }
 
-export type CatalogOperation = CatalogSaveProductOperation | CatalogAddLotOperation | CatalogSetArtOperation;
+export interface CatalogSaveUnitOperation { id: string; kind: 'save-unit'; name: string }
+export interface CatalogSaveCostingOperation { id: string; kind: 'save-costing'; costing: ProductionCostDraft }
+export type CatalogOperation = CatalogSaveProductOperation | CatalogAddLotOperation | CatalogSetArtOperation | CatalogSaveUnitOperation | CatalogSaveCostingOperation;
 
 export const CATALOG_LIMITS = {
   photoBytes: 500000,
@@ -83,6 +92,8 @@ export const CATALOG_LIMITS = {
 };
 
 export function calculatePpp(lots: readonly CatalogLot[]): number | null {
+  const units = new Set(lots.map(lot => (lot.unit ?? 'Unidad').trim().normalize('NFC').toLocaleLowerCase('es')));
+  if (units.size > 1) return null;
   let totalQuantity = 0n;
   let weightedCost = 0n;
   for (const lot of lots) {
