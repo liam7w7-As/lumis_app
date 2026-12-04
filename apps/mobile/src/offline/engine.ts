@@ -1,5 +1,7 @@
 import { applyMutation, kinds, readLocal, rows, singular } from './model';
+import { parseClientEmail } from '../lib/clientEmail';
 import { matchingClients } from '../lib/clientSuggestions';
+import { canRepairClientEmail } from './clientEmailRepair';
 import { clone, emptyState, keyOf, rootOf, type Data, type Operation, type Reply, type Request, type State, type Status, type Store } from './types';
 type IO = {
     store: Store;
@@ -13,6 +15,7 @@ type IO = {
 const onlineOnly = (path: string) => /^\/api\/auth\/(users|login|register|logout)$/.test(path) || path === '/api/quotes/scan';
 const errorStatus = (error: any) => typeof error?.status === 'number' ? error.status : undefined;
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : 'No se pudo sincronizar el cambio.';
+const blocksQueue = (operation?: Operation) => !!operation?.error && operation.code !== 'NETWORK_ERROR' && operation.code !== 'TIMEOUT';
 export function createOfflineEngine(io: IO) {
     let state: State = emptyState();
     let active = true;
@@ -25,6 +28,7 @@ export function createOfflineEngine(io: IO) {
     const listeners = new Set<() => void>();
     let serial: Promise<unknown> = Promise.resolve();
     let flight: Promise<void> | null = null;
+    const newOperationId = () => 'op-' + state.device + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
     const publish = () => { snapshot = { online, syncing, pending: state.queue.length, errors: state.queue.filter(op => op.error && !['NETWORK_ERROR', 'TIMEOUT'].includes(op.code ?? '')).length, preparing, readyAt: state.readyAt, message }; listeners.forEach(fn => fn()); io.changed?.(); };
     function exclusive<T>(fn: () => Promise<T>): Promise<T> { const next = serial.catch(() => { }).then(fn); serial = next; return next; }
     async function edit<T>(fn: () => T, mutation = false): Promise<T> {
@@ -268,9 +272,9 @@ export function createOfflineEngine(io: IO) {
     async function synchronize() {
         if (flight)
             return flight;
+        if (!active || !online || blocksQueue(state.queue[0]))
+            return;
         flight = (async () => {
-            if (!active || !online)
-                return;
             syncing = true;
             publish();
             try {
@@ -284,7 +288,7 @@ export function createOfflineEngine(io: IO) {
                 }
                 while (active && online && state.queue.length) {
                     const op = clone(state.queue[0]);
-                    if (op.error && op.code !== 'NETWORK_ERROR' && op.code !== 'TIMEOUT')
+                    if (blocksQueue(op))
                         break;
                     const body = remapBody(op.body);
                     if (body)
@@ -399,11 +403,47 @@ export function createOfflineEngine(io: IO) {
         setOnline(value: boolean) { online = value; publish(); if (value)
             void synchronize(); },
         async retry() { await edit(() => { for (const op of state.queue) {
-            if (op.code !== 'OFFLINE_DOCUMENT_CONFLICT') {
+            if (op.code !== 'OFFLINE_DOCUMENT_CONFLICT' && (io.connected || !canRepairClientEmail(op))) {
                 delete op.error;
                 delete op.code;
             }
         } }); return synchronize(); },
+        async repairClientEmail(id: string, email: string) {
+            const parsed = parseClientEmail(email);
+            if (!parsed.ok) throw Error(parsed.message);
+            if (flight) await flight;
+            const priorError = await edit(() => {
+                const operation = state.queue.find(entry => entry.id === id);
+                if (io.connected || !operation || !canRepairClientEmail(operation)) {
+                    throw Error('El cambio pendiente del cliente ya no se puede corregir.');
+                }
+                const clientId = operation.body?.__localId;
+                if (typeof clientId !== 'number' || !Number.isSafeInteger(clientId)) {
+                    throw Error('No se pudo identificar el cliente guardado en este teléfono.');
+                }
+                const client = state.records[keyOf('clients', clientId)];
+                if (!operation.body || !client || state.ids[clientId]) {
+                    throw Error('No se pudo identificar el cliente guardado en este teléfono.');
+                }
+                const rejected = operation.error;
+                // The API keeps a definitive validation response under the old ID.
+                operation.id = newOperationId();
+                operation.body.email = parsed.value;
+                delete operation.error;
+                delete operation.code;
+                delete operation.attempted;
+                client.data.email = parsed.value;
+                for (const [key, row] of Object.entries(state.records)) {
+                    if (/^(quotes|sales)\//.test(key) && row.data.clientId === clientId && row.data.client
+                        && !Object.hasOwn(row.data.clientDetails ?? {}, 'email')) {
+                        row.data.client.email = parsed.value;
+                    }
+                }
+                return rejected;
+            }, true);
+            if (message === priorError) { message = ''; publish(); }
+            if (online) void synchronize();
+        },
         async forceConflict(id: string) {
             const op = state.queue.find(value => value.id === id);
             if (!op || op.code !== 'OFFLINE_DOCUMENT_CONFLICT' || !op.root)
@@ -462,6 +502,12 @@ export function createOfflineEngine(io: IO) {
             const result = await edit(() => {
                 const body = clone(options.body ?? {}) as Data;
                 validate(path, method, body);
+                if (!io.connected && path === '/api/clients' && method === 'POST' && body.email != null) {
+                    if (typeof body.email !== 'string') throw Error('Revisa el correo del cliente.');
+                    const parsed = parseClientEmail(body.email);
+                    if (!parsed.ok) throw Error(parsed.message);
+                    body.email = parsed.value;
+                }
                 const result = applyMutation(state, path, method, body, io.user);
                 const kind = path.match(/^\/api\/(clients|products|quotes|sales|branches|agents)/)?.[1] as keyof typeof singular | undefined;
                 let root = rootOf(path);
@@ -479,7 +525,7 @@ export function createOfflineEngine(io: IO) {
                     body.__localId = result.item.id;
                 if (/\/payments$/.test(path) && method === 'POST')
                     body.__localId = result.payment.id;
-                const op: Operation = { id: 'op-' + state.device + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12), path, method, body, root, base: root ? state.records[root]?.version : undefined,
+                const op: Operation = { id: newOperationId(), path, method, body, root, base: root ? state.records[root]?.version : undefined,
                     ...(kind === 'sales' && body.__localId && result.sale ? { localPayments: result.sale.payments?.map((payment: Data) => payment.id) } : {}) };
                 if (path === '/api/quotes' && !body.solicitud_id)
                     body.solicitud_id = op.id;

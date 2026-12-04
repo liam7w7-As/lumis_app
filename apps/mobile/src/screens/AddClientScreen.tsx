@@ -23,6 +23,8 @@ import { FormDraftNotice } from '../components/FormDraftNotice';
 import { useFormDraft } from '../hooks/useFormDraft';
 import { EMPTY_CLIENT_FORM, readClientForm } from '../lib/formDrafts';
 import { useClientSuggestions } from '../hooks/useClientSuggestions';
+import { IS_NOVALED } from '../lib/backend';
+import { parseClientEmail } from '../lib/clientEmail';
 
 function AddClientScreenContent() {
   const { token } = useAuth();
@@ -32,6 +34,7 @@ function AddClientScreenContent() {
   const { value: { name, phone, email }, ready, status, hasDraft, restored, update, clear, retry } = useFormDraft('client', EMPTY_CLIENT_FORM, readClientForm);
   useTutorialAvailability({ ready });
   const [error, setError] = useState<string | null>(null);
+  const [emailError, setEmailError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const submitLock = useRef(false);
   const screenActive = useRef(false);
@@ -67,6 +70,12 @@ function AddClientScreenContent() {
       return;
     }
     setError(null);
+    const parsedEmail = IS_NOVALED ? { ok: true as const, value: email.trim() || null } : parseClientEmail(email);
+    if (!parsedEmail.ok) {
+      setEmailError(parsedEmail.message);
+      return;
+    }
+    setEmailError(null);
     submitLock.current = true;
     setSaving(true);
     try {
@@ -74,7 +83,7 @@ function AddClientScreenContent() {
         {
           name: name.trim(),
           phone: phone.trim() || null,
-          email: email.trim() || null,
+          email: parsedEmail.value,
         },
         token,
       );
@@ -139,9 +148,10 @@ function AddClientScreenContent() {
           icon="mail-outline"
           placeholder="Email"
           value={email}
-          onChangeText={email => update({ email })}
+          onChangeText={email => { update({ email }); setEmailError(null); }}
           keyboardType="email-address"
         />
+        {emailError && <Text accessibilityLiveRegion="polite" style={[styles.emailError, { color: colors.error }]}>{emailError}</Text>}
 
         {!saving && name.trim().length >= 2 && <View style={styles.suggestions}>
           {suggestions.loading ? <View style={styles.searchStatus} accessibilityLiveRegion="polite">
@@ -208,6 +218,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginTop: 8,
   },
+  emailError: { fontFamily: 'Poppins', fontSize: 13, marginBottom: 14 },
   suggestions: { gap: 8, paddingBottom: 24 },
   suggestionLabel: { fontFamily: 'Poppins-Medium', fontSize: 12 },
   suggestion: { minHeight: 58, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth, flexDirection: 'row', alignItems: 'center', gap: 12 },

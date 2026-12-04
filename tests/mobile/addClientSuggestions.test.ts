@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import type { Client } from '../../apps/mobile/src/lib/api';
 import { matchingClients } from '../../apps/mobile/src/lib/clientSuggestions';
+import { parseClientEmail } from '../../apps/mobile/src/lib/clientEmail';
 
 type Element = { type: unknown; props: Record<string, any> };
 type Form = { name: string; phone: string; email: string };
@@ -68,6 +69,8 @@ function harness(options: { initial?: Partial<Form>; clients?: Client[]; clear?:
     '../context/DraftContext': { useDraft: () => ({ setClient(client: Client) { selected.push(client); } }) },
     '../theme/ThemeContext': { useTheme: () => ({ colors: { text: '#111', muted: '#777', primary: '#5842f4', onPrimary: '#fff', border: '#ddd', background: '#fff' } }) },
     '../lib/api': { ApiError, api: { createClient(body: Form, auth: string) { const result = deferred<{ client: Client }>(); requests.push({ body, token: auth, result }); return result.promise; } } },
+    '../lib/backend': { IS_NOVALED: false },
+    '../lib/clientEmail': { parseClientEmail },
     '../components/AnimatedInput': { AnimatedInput: 'Input' },
     '../components/FormDraftNotice': { FormDraftNotice: 'DraftNotice' },
     '../lib/formDrafts': { EMPTY_CLIENT_FORM: { name: '', phone: '', email: '' }, readClientForm: (value: unknown) => value },
@@ -154,6 +157,26 @@ test('a new client still saves normally and two immediate save taps issue only o
   assert.deepEqual(plain(app.requests[0].body), { name: 'Empresa nueva', phone: '70000000', email: 'nueva@example.test' });
   app.requests[0].result.resolve({ client: saved(99, 'Empresa nueva') }); await sending;
   assert.deepEqual(app.selected.map(client => client.id), [99]); assert.equal(app.snapshot().backs, 1);
+});
+
+test('an invalid draft email blocks the request and can be cleared before saving', async () => {
+  const invalid = 'persona..ventas@empresa.com';
+  const app = harness({ initial: { name: 'Empresa nueva', email: invalid } });
+  app.render();
+  await app.save()();
+  assert.equal(app.requests.length, 0);
+  assert.equal(app.snapshot().clearCalls, 0);
+  assert.equal(app.snapshot().form.email, invalid);
+  app.render();
+  assert.ok(app.elements().some(node => node.props.accessibilityLiveRegion === 'polite'
+    && typeof node.props.children === 'string' && node.props.children.includes('Escribe un correo válido')));
+  app.inputs().find(node => node.props.keyboardType === 'email-address')!.props.onChangeText('   ');
+  app.render();
+  const sending = app.save()();
+  assert.deepEqual(plain(app.requests[0].body), { name: 'Empresa nueva', phone: null, email: null });
+  app.requests[0].result.resolve({ client: saved(99, 'Empresa nueva') });
+  await sending;
+  assert.equal(app.snapshot().clearCalls, 1);
 });
 
 test('a restored draft and a newly typed long name keep their full text while suggestions are queried', () => {

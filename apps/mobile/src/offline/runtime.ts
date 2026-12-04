@@ -16,11 +16,20 @@ let snapshot = initial;
 export const offlineSnapshot = () => snapshot;
 export function subscribeOffline(fn: () => void) { listeners.add(fn); return () => { listeners.delete(fn); }; }
 export const offlineOperations = () => engine?.queue() ?? [];
-export const retryOffline = async () => { if (engine) {
-    engine.setOnline(true);
-    await engine.retry();
-} };
+const hasConnection = (value: Network.NetworkState) => value.isConnected !== false && value.isInternetReachable !== false;
+export async function retryOffline() {
+    const current = engine;
+    if (!current) return;
+    const online = await Network.getNetworkStateAsync().then(hasConnection).catch(() => true);
+    if (current !== engine) return;
+    current.setOnline(online);
+    if (online) await current.retry();
+}
 export const resolveOfflineConflict = async (id: string) => engine?.forceConflict(id);
+export async function repairOfflineClientEmail(id: string, email: string) {
+    if (!engine) throw Error('Vuelve a iniciar sesión para corregir el correo.');
+    await engine.repairClientEmail(id, email);
+}
 function publish() { snapshot = engine?.status() ?? initial; listeners.forEach(fn => fn()); }
 export function closeOfflineSession() { epoch++; remove?.(); remove = null; engine?.stop(); engine = null; setOfflineGateway(null, null); publish(); }
 export async function openOfflineSession(user: User, token: string) {
@@ -54,7 +63,7 @@ export async function openOfflineSession(user: User, token: string) {
     setOfflineGateway(next, token);
     publish();
     const apply = (value: Network.NetworkState) => { if (version === epoch)
-        next.setOnline(value.isConnected !== false && value.isInternetReachable !== false); };
+        next.setOnline(hasConnection(value)); };
     const network = Network.addNetworkStateListener(apply);
     const reconnect = () => { void Network.getNetworkStateAsync().then(apply).catch(() => next.setOnline(true)); };
     const app = AppState.addEventListener('change', state => { if (state === 'active')

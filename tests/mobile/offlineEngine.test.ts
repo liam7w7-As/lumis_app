@@ -160,10 +160,110 @@ test('a lost acknowledgement survives restart and reuses the same operation ID w
   server.failWith((_path, options, result) => options.method === 'POST' && !!result);
   app.setOnline(true); await app.synchronize();
   assert.equal(app.queue()[0].id, operation); assert.equal(Object.keys(server.records.clients).length, 1);
+  await assert.rejects(app.repairClientEmail(operation, 'cliente@ejemplo.com'), /ya no se puede corregir/);
+  assert.equal(app.queue()[0].id, operation, 'An uncertain delivery must retain its original operation ID');
   app.stop(); disk.close(); server.failWith(null);
   app = await session(await disk.open(), server); app.setOnline(true); await app.synchronize();
   assert.deepEqual(app.queue(), []); assert.equal(Object.keys(server.records.clients).length, 1);
   assert.equal((await app.request('/api/clients')).clients[0].id, created.id); app.stop();
+});
+
+test('Lumis corrige el correo rechazado en una cola SQLite antigua y confirma todos los cambios relacionados', async t => {
+  const disk = await sqliteFixture(t), server = backend();
+  const scope = 'lumis/api/company12/user7';
+  const wrongEmail = 'cliente@dominio';
+  const savedEmail = 'cliente@ejemplo.com';
+  const validationError = Object.assign(new Error('Email inválido'), { status: 400, code: 'VALIDATION_ERROR' });
+  const rejected = new Map<string, unknown>();
+  const clientWrites: string[] = [];
+  async function send(path: string, options: Request) {
+    if (path === '/api/clients' && options.method === 'POST') {
+      const operationId = options.headers?.['X-Lumis-Operation-Id'];
+      assert.ok(operationId);
+      clientWrites.push(operationId);
+      if (rejected.has(operationId)) {
+        assert.deepEqual(options.body, rejected.get(operationId), 'Reused keys cannot change the original rejected payload');
+        throw validationError;
+      }
+      if ((options.body as Data).email === wrongEmail) {
+        rejected.set(operationId, clone(options.body));
+        throw validationError;
+      }
+    }
+    return server.send(path, options);
+  }
+  const store = await disk.open();
+  let app = await prime(store, server, scope);
+  await assert.rejects(app.request('/api/clients', { method: 'POST', body: { name: 'Cliente nuevo', email: wrongEmail } }), /correo/i);
+  assert.equal(app.queue().length, 0, 'A new invalid email must not enter the local outbox');
+  const { client } = await app.request('/api/clients', { method: 'POST', body: { name: 'Cliente local', email: savedEmail } });
+  const { product } = await app.request('/api/products', { method: 'POST', body: { name: 'Artículo local', price: 20 } });
+  const items = [{ productId: product.id, description: product.name, quantity: 1, unitPrice: 20, unit: 'Unidad' }];
+  const { quote } = await app.request('/api/quotes', { method: 'POST', body: { clientId: client.id, items } });
+  const clientDetails = { name: client.name, email: 'facturacion@ejemplo.com' };
+  const { sale } = await app.request('/api/sales', { method: 'POST', body: { clientId: client.id, items, clientDetails, metodoPago: 'por_pagar' } });
+
+  const legacy = app.state();
+  const original = legacy.queue[0].id;
+  legacy.queue[0].body!.email = wrongEmail;
+  legacy.records[`clients/${client.id}`].data.email = wrongEmail;
+  legacy.records[`quotes/${quote.id}`].data.client.email = wrongEmail;
+  legacy.records[`sales/${sale.id}`].data.client.email = wrongEmail;
+  await store.save(scope, legacy);
+  app.stop(); disk.close();
+
+  async function open() {
+    const reopened = createOfflineEngine({ store: await disk.open(), scope, user: clone(user), connected: false, send });
+    await reopened.initialize();
+    return reopened;
+  }
+  app = await open();
+  await app.synchronize();
+  assert.deepEqual(clientWrites, [original]);
+  assert.equal(app.status().errors, 1);
+  assert.equal(app.status().pending, 4);
+  const syncStates: boolean[] = [];
+  const unsubscribe = app.subscribe(() => { syncStates.push(app.status().syncing); });
+  app.setOnline(true);
+  await app.retry();
+  unsubscribe();
+  assert.deepEqual(clientWrites, [original], 'A permanent rejection must await correction instead of resending');
+  assert.ok(!syncStates.includes(true), 'A permanently blocked outbox must not show a running spinner');
+
+  app.setOnline(false);
+  await assert.rejects(app.repairClientEmail(original, wrongEmail), /correo/i);
+  disk.failNextWrite();
+  await assert.rejects(app.repairClientEmail(original, savedEmail), /DISK_FULL/);
+  assert.equal(app.queue()[0].id, original);
+  assert.equal(app.state().records[`clients/${client.id}`].data.email, wrongEmail);
+  await app.repairClientEmail(original, ` ${savedEmail} `);
+  const repaired = app.queue()[0];
+  assert.notEqual(repaired.id, original);
+  assert.equal(repaired.body?.__localId, client.id);
+  assert.equal(repaired.body?.email, savedEmail);
+  assert.equal(repaired.root, `clients/${client.id}`);
+  assert.deepEqual(app.queue().slice(1), legacy.queue.slice(1));
+  assert.equal(app.state().records[`quotes/${quote.id}`].data.client.email, savedEmail);
+  assert.deepEqual(app.state().records[`sales/${sale.id}`].data.clientDetails, clientDetails);
+  assert.equal(app.status().message, '');
+  app.stop(); disk.close();
+
+  app = await open();
+  await app.synchronize();
+  assert.deepEqual(clientWrites, [original, repaired.id]);
+  assert.deepEqual(app.queue(), []);
+  assert.equal(app.status().errors, 0);
+  assert.equal(app.status().syncing, false);
+  const [savedClient] = Object.values(server.records.clients);
+  assert.equal(savedClient.email, savedEmail);
+  assert.equal(Object.keys(server.records.clients).length, 1);
+  assert.equal(Object.keys(server.records.products).length, 1);
+  const [savedQuote] = Object.values(server.records.quotes);
+  const [savedSale] = Object.values(server.records.sales);
+  assert.equal(savedQuote.clientId, savedClient.id);
+  assert.equal(savedSale.clientId, savedClient.id);
+  assert.deepEqual(savedSale.clientDetails, clientDetails);
+  app.stop();
 });
 
 test('local commit failure rolls back both visible records and outbox in real SQLite', async t => {
