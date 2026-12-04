@@ -506,6 +506,8 @@ function SettingsScreenContent() {
                 ))}
               </View></TutorialTarget>
 
+              <TutorialTarget id="users" ><TeamUsers onCreated={() => { void load(); }} /></TutorialTarget>
+
               <View style={[styles.card, { borderColor: colors.border, backgroundColor: colors.surface }]}>
                 <View style={styles.cardHeader}>
                   <Text style={[styles.cardTitle, { color: colors.text }]}>Agentes de venta</Text>
@@ -644,7 +646,6 @@ function SettingsScreenContent() {
 
             <BusinessFooterPreferences />
             <BusinessDocumentPreferences />
-            <TutorialTarget id="users" ><TeamUsers onCreated={() => { void load(); }} /></TutorialTarget>
             {!isAdmin && <Text style={{ color: colors.muted }}>La configuración de empresa la administra el administrador.</Text>}
             <Text style={[styles.section, { color: colors.muted }]}>Apariencia de mi cuenta</Text>
             <TutorialTarget id="appearance" ><SegmentedTabs options={MODES} value={mode} onChange={(next) => { void changeMode(next).catch((err) => feedback.alert('Error', err.message)); }} /></TutorialTarget>
