@@ -1,0 +1,96 @@
+export interface CatalogCategory {
+  id: string;
+  name: string;
+}
+
+export interface CatalogSupplier {
+  id: string;
+  name: string;
+  phone: string;
+  nit: string;
+  address: string;
+  contact: string;
+}
+
+export interface CatalogProductInput {
+  id: string;
+  name: string;
+  subtitle: string;
+  description: string;
+  categoryId: string;
+  finishes: { name: string; color: string }[];
+  sizes: { diameterCm: number | null; powerW: number | null; measureMm: number | null }[];
+  tones: string[];
+  salePrice: number;
+}
+
+export interface CatalogProduct extends Omit<CatalogProductInput, 'salePrice'> {
+  artDone: boolean;
+  photoVersion: string;
+  salePrice?: number;
+  createdOn?: string;
+}
+
+export interface CatalogLot {
+  id: string;
+  productId: string;
+  supplierId: string;
+  receivedOn: string;
+  quantity: number;
+  unitCost: number;
+}
+
+export interface CatalogSnapshot {
+  categories: CatalogCategory[];
+  suppliers: CatalogSupplier[];
+  products: CatalogProduct[];
+  lots: CatalogLot[];
+}
+
+export interface CatalogSaveProductOperation {
+  id: string;
+  kind: 'save-product';
+  product: CatalogProductInput;
+  createdOn?: string;
+  photo?: string;
+  firstLot?: CatalogLot;
+  category?: CatalogCategory;
+  supplier?: CatalogSupplier;
+}
+
+export interface CatalogAddLotOperation {
+  id: string;
+  kind: 'add-lot';
+  lot: CatalogLot;
+  supplier?: CatalogSupplier;
+}
+
+export interface CatalogSetArtOperation {
+  id: string;
+  kind: 'set-art';
+  productId: string;
+  done: boolean;
+}
+
+export type CatalogOperation = CatalogSaveProductOperation | CatalogAddLotOperation | CatalogSetArtOperation;
+
+export const CATALOG_LIMITS = {
+  photoBytes: 500000,
+  quantity: 999999999.999,
+  money: 9999999999.99,
+  technicalValue: 999999.999,
+  technicalRows: 30,
+};
+
+export function calculatePpp(lots: readonly CatalogLot[]): number | null {
+  let totalQuantity = 0n;
+  let weightedCost = 0n;
+  for (const lot of lots) {
+    const quantity = BigInt(Math.round(lot.quantity * 1000));
+    const cost = BigInt(Math.round(lot.unitCost * 100));
+    totalQuantity += quantity;
+    weightedCost += quantity * cost;
+  }
+  if (totalQuantity === 0n) return null;
+  return Number((2n * weightedCost + totalQuantity) / (2n * totalQuantity)) / 100;
+}

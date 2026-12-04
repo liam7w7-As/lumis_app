@@ -11,6 +11,8 @@ import { clientsRouter } from './routes/clients';
 import { dashboardRouter } from './routes/dashboard';
 import { healthRouter } from './routes/health';
 import { productsRouter } from './routes/products';
+import { recepcionRouter, receptionScanRouter } from './routes/recepcion';
+import type { ReceptionSheetReader } from './lib/recepcionVision';
 import { quotesRouter } from './routes/quotes';
 import { salesRouter } from './routes/sales';
 
@@ -22,7 +24,7 @@ import { createQuoteScanRouter } from './routes/quoteScan';
 import type { QuoteImageReader } from './lib/quoteVision';
 import { offlineSync } from './middlewares/offlineSync';
 
-export function createApp(options: { quoteImageReader?: QuoteImageReader } = {}) {
+export function createApp(options: { quoteImageReader?: QuoteImageReader; receptionSheetReader?: ReceptionSheetReader } = {}) {
   const app = express();
   app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
   app.use(cors({ origin: config.corsOrigin, exposedHeaders: ['X-Lumis-Offline-Version', 'X-Lumis-Document-Version', 'X-Lumis-Operation-Replayed'] }));
@@ -47,6 +49,8 @@ export function createApp(options: { quoteImageReader?: QuoteImageReader } = {})
   app.use('/api/clients', clientsRouter);
   app.use('/api/dashboard', dashboardRouter);
   app.use('/api/products', productsRouter);
+  app.use('/api/recepcion/scan', receptionScanRouter(options.receptionSheetReader));
+  app.use('/api/recepcion', recepcionRouter);
   app.use('/api/quotes/scan', createQuoteScanRouter(options.quoteImageReader));
   app.use('/api/quotes', quotesRouter);
   app.use('/api/sales', salesRouter);

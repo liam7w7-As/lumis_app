@@ -10,6 +10,7 @@
     "start": "npm run start --workspace=apps/api",
     "dev": "concurrently -n mobile,api -c blue,green \"npm run dev:mobile\" \"npm run dev:api\"",
     "dev:mobile": "npm run start --workspace=apps/mobile",
+    "dev:recepcion": "npm run start --workspace=apps/recepcion",
     "dev:api": "npm run dev --workspace=apps/api",
     "dev:admin": "npm run dev --workspace=apps/admin",
     "build:admin": "npm run build --workspace=apps/admin",

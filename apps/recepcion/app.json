@@ -1,0 +1,63 @@
+{
+  "expo": {
+    "name": "Lumis Recepción",
+    "slug": "lumis-recepcion",
+    "scheme": "lumis-recepcion",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "icon": "./assets/icon.png",
+    "android": {
+      "package": "com.lumis.recepcion",
+      "versionCode": 1,
+      "softwareKeyboardLayoutMode": "resize",
+      "allowBackup": false,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundColor": "#4F38D8"
+      }
+    },
+    "ios": {
+      "bundleIdentifier": "com.lumis.recepcion"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      "expo-sqlite",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Permite que Lumis Recepción use la foto que elijas para tu producto.",
+          "cameraPermission": "Permite que Lumis Recepción tome fotos de tus productos.",
+          "microphonePermission": "Permite que Lumis Recepción use el micrófono cuando pulses Dictar."
+        }
+      ],
+      "expo-asset",
+      "expo-sharing",
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Permite que Lumis Recepción use el micrófono cuando pulses Dictar.",
+          "speechRecognitionPermission": "Permite que Lumis Recepción convierta tu voz en los campos del formulario.",
+          "androidSpeechServicePackages": [
+            "com.google.android.googlequicksearchbox",
+            "com.google.android.tts",
+            "com.google.android.as"
+          ]
+        }
+      ],
+      "expo-font",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "useLegacyPackaging": true,
+            "enableMinifyInReleaseBuilds": true,
+            "enableShrinkResourcesInReleaseBuilds": true,
+            "buildArchs": ["armeabi-v7a", "arm64-v8a"]
+          }
+        }
+      ]
+    ]
+  }
+}
