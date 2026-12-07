@@ -58,8 +58,6 @@ export function buildCommercialDocument(input: CommercialInput): string {
   const status = sale?.estado === 'anulada' ? 'ANULADO' : balance <= .009 ? 'PAGADO' : (delivery ? paid : initial) > 0 ? 'ABONO PARCIAL' : 'POR COBRAR';
   const showPaymentSummary = !!sale && !delivery && input.showPaymentSummary === true && canShowSalePaymentSummary(sale);
   const tableSubtotal = Math.round(doc.items.reduce((sum, item) => sum + item.subtotal, 0) * 100) / 100;
-  const subtotalLabel = novaledDelivery ? 'Estado de pago:' : 'Sub total:';
-  const subtotalValue = novaledDelivery ? status : `${currency} ${money(tableSubtotal)}`;
   const discount = Math.max(0, Math.round((tableSubtotal - doc.total) * 100) / 100);
   const deliveryDate = sale?.deliveryDate;
   // Laravel's date-only delivery field is a calendar day, not a UTC instant.
@@ -70,7 +68,7 @@ export function buildCommercialDocument(input: CommercialInput): string {
     [title.number, escape(String(number)) + (quote ? `<span class="document-version">Versión ${quote.versionNumero}</span>` : '')],
     ['Fecha:', escape(documentDate + (delivery ? '' : ' ' + time(doc.createdAt)))],
     ['Sucursal:', escape(branchName || '-')],
-    ...(delivery ? [['Entrega:', sale?.estado === 'anulada' ? 'ANULADA' : sale?.entregadaAt ? 'CONFIRMADA' : 'PENDIENTE']] : [
+    ...(delivery ? [] : [
       ...(quote || business.nit ? [['NIT:', escape(business.nit || '-')]] : []),
       ...(quote || business.email ? [['Correo:', escape(business.email || '-')]] : []),
       ...(!quote && business.telefono ? [['Cel:', escape(business.telefono)]] : []),
@@ -134,12 +132,10 @@ ${meta.map(([label, value], i) => `<tr>${i === meta.length - 1 ? `<td class="cli
 <div class="document-closing">
 ${sale && !delivery ? `<table class="sale-summary"><tbody><tr><td class="sale-payments">${showPaymentSummary ? `<table class="payment-facts"><tr><td><span class="payment-label">Abono:</span><span class="payment-value">${currency} ${money(initial)}</span></td><td><span class="payment-label">Saldo pendiente:</span><span class="payment-value">${currency} ${money(balance)}</span></td></tr><tr><td colspan="2"><span class="payment-label">Estado de pago:</span> ${status}</td></tr></table>` : ''}</td><td class="sale-total">` : ''}
 <table class="totals-wrap" data-pdf-totals>
-<tr class="subtotal-row"><td class="label">${subtotalLabel}</td><td class="value">${subtotalValue}</td></tr>
-${delivery
-  ? `<tr class="grand-total-row"><td class="label">Saldo pendiente:</td><td class="value">${currency} ${money(balance)}</td></tr>`
-  : `${discount > .009 ? `<tr class="discount-row"><td class="label">Descuento:</td><td class="value">- ${currency} ${money(discount)}</td></tr>` : ''}
+<tr class="subtotal-row"><td class="label">Sub total:</td><td class="value">${currency} ${money(tableSubtotal)}</td></tr>
+${!delivery && discount > .009 ? `<tr class="discount-row"><td class="label">Descuento:</td><td class="value">- ${currency} ${money(discount)}</td></tr>` : ''}
 <tr class="grand-total-row"><td class="label">TOTAL</td><td class="value">${currency} ${money(doc.total)}</td></tr>
-<tr class="literal-row"><td class="value" colspan="2">Son: ${escape(monto(doc.total))} ${currency}${rawCurrency.endsWith('.') ? '' : '.'}</td></tr>`}
+${!delivery ? `<tr class="literal-row"><td class="value" colspan="2">Son: ${escape(monto(doc.total))} ${currency}${rawCurrency.endsWith('.') ? '' : '.'}</td></tr>` : ''}
 </table>
 ${sale && !delivery ? '</td></tr></tbody></table>' : ''}
 ${signatureHtml}

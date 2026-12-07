@@ -62,11 +62,12 @@ export function DeliveryPreviewScreen({ saleId, documentType = 'delivery' }: {
       token, includeSeal: sale.includeSello,
       logoUrl: mediaUrl(business?.logo_url ?? null), selloUrl: mediaUrl(business?.sello_url ?? null),
     });
-    // The delivery keeps its own issued lines, client and number. Payment and
-    // printing options belong to its source sale, matching the server PDF.
+    // The delivery keeps its own issued lines, client, number and total.
+    // Printing options still belong to its source sale.
     const localSale = documentType === 'delivery' && sale.deliverySnapshot ? {
       ...sale, ...sale.deliverySnapshot,
-      total: sale.total, totalPagado: sale.totalPagado, initialPayment: sale.initialPayment,
+      total: sale.deliverySnapshot.total ?? sale.total,
+      totalPagado: sale.totalPagado, initialPayment: sale.initialPayment,
       estadoPago: sale.estadoPago, estado: sale.estado, metodoPago: sale.metodoPago, payments: sale.payments,
       includeSello: sale.includeSello, includeSignature: sale.includeSignature, showNotes: sale.showNotes, notes: sale.notes,
     } : sale;

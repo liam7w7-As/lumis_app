@@ -153,7 +153,8 @@ test('entrega de Lumis imprime precio unitario y el subtotal de las partidas en 
   assert.ok(delivery.includes('Entregué conforme') && delivery.includes('Recibí conforme'));
   assert.doesNotMatch(delivery, /Estado de pago:|POR COBRAR/);
   assert.match(delivery, /<td class="label">Sub total:<\/td><td class="value">Bs\. 890\.00<\/td>/);
-  assert.ok(delivery.includes('Saldo pendiente:'));
+  assert.doesNotMatch(delivery, /Saldo pendiente:|Entrega:<\/td>/);
+  assert.match(delivery, /<tr class="grand-total-row"><td class="label">TOTAL<\/td><td class="value">Bs\. 890\.00<\/td><\/tr>/);
   assert.ok(!delivery.includes('<th class="col-code">'));
   const table = delivery.match(/<table class="items">([\s\S]*?)<\/table>/)![1];
   assert.deepEqual([...table.matchAll(/<th class="[^\"]+">([^<]+)<\/th>/g)].map(match => match[1]), ['N°', 'Artículo', 'Cant.', 'Unidad', 'Precio unitario', 'Subtotal']);
@@ -168,8 +169,28 @@ test('entrega de Lumis imprime precio unitario y el subtotal de las partidas en 
   const novaled = buildDeliveryNoteHtml({ sale: sampleSale, business: sampleBusiness, branchName: null,
     images: sampleImages, fonts: sampleFonts, deliveryLayout: 'novaled' });
   assert.doesNotMatch(novaled, /<th class="col-price">|<td class="col-price col-money">/);
-  assert.match(novaled, /<td class="label">Estado de pago:<\/td><td class="value">POR COBRAR<\/td>/);
+  assert.doesNotMatch(novaled, /Estado de pago:|POR COBRAR|Saldo pendiente:|Entrega:<\/td>/);
+  assert.match(novaled, /<td class="label">Sub total:<\/td><td class="value">Bs\. 890\.00<\/td>/);
+  assert.match(novaled, /<tr class="grand-total-row"><td class="label">TOTAL<\/td><td class="value">Bs\. 890\.00<\/td><\/tr>/);
   assert.match(novaled, /colspan="5"/);
+});
+
+test('el total de la entrega no cambia al cobrar la venta ni muestra estados', () => {
+  for (const deliveryLayout of ['lumis', 'novaled'] as const) {
+    for (const totalPagado of [0, 200, 890]) {
+      for (const estado of ['activa', 'anulada'] as const) {
+        const html = buildDeliveryNoteHtml({
+          sale: { ...sampleSale, totalPagado, initialPayment: totalPagado,
+            estadoPago: totalPagado === 890 ? 'pagado' : 'por_cobrar', estado,
+            metodoPago: 'por_pagar', entregadaAt: totalPagado ? '2026-12-07T12:00:00Z' : null },
+          business: sampleBusiness, branchName: null, images: sampleImages, fonts: sampleFonts,
+          deliveryLayout, showPaymentSummary: true,
+        });
+        assert.match(html, /<tr class="grand-total-row"><td class="label">TOTAL<\/td><td class="value">Bs\. 890\.00<\/td><\/tr>/);
+        assert.doesNotMatch(html, /Saldo pendiente:|Estado de pago:|POR COBRAR|ABONO PARCIAL|PAGADO|PENDIENTE|CONFIRMADA|ANULADA|Entrega:<\/td>/);
+      }
+    }
+  }
 });
 
 test('la entrega conserva ambas conformidades con todos los adicionales apagados', () => {
