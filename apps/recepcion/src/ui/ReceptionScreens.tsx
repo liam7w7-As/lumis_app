@@ -1,3 +1,4 @@
+import { useReceptionHost, useReceptionStyles } from './ReceptionHost';
 import { useId, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
@@ -35,6 +36,7 @@ const sizes: { value: TextSize; label: string; factor: number }[] = [
 export const factorFor = (size: TextSize) => sizes.find(option => option.value === size)?.factor ?? 1;
 
 export function Page({ children, centered = false }: { children: ReactNode; centered?: boolean }) {
+  const styles = useReceptionStyles(baseStyles);
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom', 'left', 'right']}>
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
@@ -54,6 +56,7 @@ export function Title({ title, description, scale = 1, onBack, readText }: {
   onBack?: () => void;
   readText?: string;
 }) {
+  const styles = useReceptionStyles(baseStyles);
   return (
     <View style={styles.heading}>
       <View style={styles.titleRow}>
@@ -76,8 +79,10 @@ export function Button({ label, onPress, busy = false, disabled = false, scale =
   tone?: 'primary' | 'secondary' | 'quiet';
   icon?: IconName;
 }) {
+  const { colors } = useReceptionHost();
+  const styles = useReceptionStyles(baseStyles);
   const primary = tone === 'primary';
-  const labelColor = primary ? colors.surface : colors.accent;
+  const labelColor = primary ? colors.onAccent : colors.accent;
   const motion = usePressMotion(disabled || busy);
   return (
     <Pressable
@@ -99,6 +104,8 @@ export function Button({ label, onPress, busy = false, disabled = false, scale =
 export function Field({ label, scale = 1, icon, trailing, ...input }: TextInputProps & {
   label: string; scale?: number; icon?: IconName; trailing?: ReactNode;
 }) {
+  const { colors } = useReceptionHost();
+  const styles = useReceptionStyles(baseStyles);
   const id = useId();
   const voice = useReceptionVoice();
   const [focused, setFocused] = useState(false);
@@ -150,6 +157,8 @@ function PasswordField({ password, setPassword, scale = 1, disabled, isNew = fal
   disabled?: boolean;
   isNew?: boolean;
 }) {
+  const { colors } = useReceptionHost();
+  const styles = useReceptionStyles(baseStyles);
   const [visible, setVisible] = useState(false);
   return (
       <Field
@@ -176,6 +185,8 @@ export function Notice({ message, scale = 1, tone = 'error' }: {
   scale?: number;
   tone?: 'error' | 'warning' | 'success';
 }) {
+  const { colors } = useReceptionHost();
+  const styles = useReceptionStyles(baseStyles);
   const ink = { error: colors.error, warning: colors.warning, success: colors.success }[tone];
   const fill = { error: colors.errorBackground, warning: colors.warningBackground, success: colors.successBackground }[tone];
   return (
@@ -197,6 +208,7 @@ export function LoginScreen({ onLogin, online = true, notice }: {
   online?: boolean;
   notice?: string | null;
 }) {
+  const styles = useReceptionStyles(baseStyles);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -262,16 +274,18 @@ const connectionLabels: Record<SyncStatus, { label: string; description: string 
 function HomeAction({ title, description, icon, onPress, scale, primary = false, wide = false }: {
   title: string; description: string; icon: IconName; onPress(): void; scale: number; primary?: boolean; wide?: boolean;
 }) {
+  const { colors } = useReceptionHost();
+  const styles = useReceptionStyles(baseStyles);
   const motion = usePressMotion();
   return <Pressable accessibilityRole="button" accessibilityLabel={title} onPress={onPress}
     onPressIn={motion.onPressIn} onPressOut={motion.onPressOut} style={primary || wide ? styles.homePrimaryWrap : styles.homeActionWrap}>
     <Animated.View style={[styles.homeAction, primary && styles.homeActionPrimary, wide && styles.homeActionWide, { transform: [{ scale: motion.scale }] }]}>
-      <View style={[styles.homeActionIcon, primary && styles.homeActionIconPrimary]}><Icon name={icon} size={25} color={primary ? colors.surface : colors.accent} /></View>
+      <View style={[styles.homeActionIcon, primary && styles.homeActionIconPrimary]}><Icon name={icon} size={25} color={primary ? colors.onAccent : colors.accent} /></View>
       <View style={styles.homeActionText}>
-        <Text style={[styles.homeActionTitle, primary && styles.onPrimary, { fontSize: (primary ? 20 : 17) * scale }]}>{title}</Text>
-        <Text style={[styles.homeActionDescription, primary && styles.onPrimary, { fontSize: 13 * scale }]}>{description}</Text>
+        <Text style={[styles.homeActionTitle, primary && { color: colors.onAccent }, { fontSize: (primary ? 20 : 17) * scale }]}>{title}</Text>
+        <Text style={[styles.homeActionDescription, primary && { color: colors.onAccent }, { fontSize: 13 * scale }]}>{description}</Text>
       </View>
-      {(primary || wide) && <Icon name={primary ? 'arrow-forward' : 'chevron-forward'} color={primary ? colors.surface : colors.placeholder} />}
+      {(primary || wide) && <Icon name={primary ? 'arrow-forward' : 'chevron-forward'} color={primary ? colors.onAccent : colors.placeholder} />}
     </Animated.View>
   </Pressable>;
 }
@@ -289,7 +303,11 @@ export function HomeScreen({ user, status, syncError, stats, onRefresh, onLogout
   onOpenCatalog: () => void;
   onCreateProduct?: () => void;
 }) {
+  const host = useReceptionHost();
+  const { colors } = host;
+  const styles = useReceptionStyles(baseStyles);
   const scale = factorFor(user.textSize);
+  const canCreate = !!onCreateProduct && host.allows('writeCatalog');
   const stackedActions = scale > 1.12;
   const connection = connectionLabels[status];
   const [error, setError] = useState<string | null>(null);
@@ -308,18 +326,18 @@ export function HomeScreen({ user, status, syncError, stats, onRefresh, onLogout
       </View>
       <View style={styles.greeting}>
         <Text accessibilityRole="header" style={[styles.accountName, { fontSize: 25 * scale }]}>Hola, {user.name.split(' ')[0]}.</Text>
-        <Text style={[styles.description, { fontSize: 14 * scale }]}>{user.businessName}</Text>
+        <Text style={[styles.description, { fontSize: 14 * scale }]}>{host.businessName || user.businessName}</Text>
         <View style={styles.roleBadge}><Icon name={user.role === 'admin' ? 'shield-checkmark-outline' : 'color-palette-outline'} size={14} />
-          <Text style={[styles.roleText, { fontSize: 12 * scale }]}>{roleNames[user.role]}</Text>
+          <Text style={[styles.roleText, { fontSize: 12 * scale }]}>{host.integrated && user.role !== 'admin' && !host.allows('markArt') ? 'Consulta' : roleNames[user.role]}</Text>
         </View>
       </View>
-      <ReadAloudButton text={`Recepción. Hola, ${user.name}. ${onCreateProduct ? 'Registra un producto, consulta el catálogo o abre Ajustes.' : 'Consulta los productos y prepara el material de diseño.'}`} scale={scale} />
-      {onCreateProduct && <HomeAction title="Registrar producto" description="Escanea una ficha o escribe los datos" icon="add" primary scale={scale} onPress={onCreateProduct} />}
-      {!onCreateProduct && <HomeAction title="Productos" description={stats ? `${stats.pendingArt} con arte pendiente` : 'Consulta los productos del equipo'}
+      <ReadAloudButton text={`Recepción. Hola, ${user.name}. ${canCreate ? 'Registra un producto, consulta el catálogo o abre Ajustes.' : host.allows('markArt') ? 'Consulta los productos y prepara el material de diseño.' : 'Consulta las fichas de los productos de tu empresa.'}`} scale={scale} />
+      {canCreate && onCreateProduct && <HomeAction title="Registrar producto" description="Escanea una ficha o escribe los datos" icon="add" primary scale={scale} onPress={onCreateProduct} />}
+      {!canCreate && <HomeAction title="Productos" description={stats ? `${stats.pendingArt} con arte pendiente` : 'Consulta los productos del equipo'}
         icon="cube-outline" scale={scale} onPress={onOpenCatalog} primary />}
       <View style={styles.homeGrid}>
-        {user.role === 'admin' && onOpenProductionCost && <HomeAction title="Costos de producción" description="Materiales, mano de obra y gastos" icon="calculator-outline" scale={scale} onPress={onOpenProductionCost} wide />}
-        {onCreateProduct && <HomeAction title="Productos" description={stats ? `${stats.products} registrados` : 'Consulta tus productos'}
+        {user.role === 'admin' && host.allows('viewCosts') && onOpenProductionCost && <HomeAction title="Costos de producción" description="Materiales, mano de obra y gastos" icon="calculator-outline" scale={scale} onPress={onOpenProductionCost} wide />}
+        {canCreate && <HomeAction title="Productos" description={stats ? `${stats.products} registrados` : 'Consulta tus productos'}
           icon="cube-outline" scale={scale} onPress={onOpenCatalog} wide={stackedActions} />}
         <HomeAction title="Ajustes" description="Ajusta el texto y la voz" icon="options-outline" scale={scale} onPress={onOpenSettings} wide={stackedActions} />
       </View>
@@ -340,10 +358,10 @@ export function HomeScreen({ user, status, syncError, stats, onRefresh, onLogout
       </View>
       {!!(error || syncError) && <Notice message={error || syncError || ''} scale={scale} />}
       <View style={styles.actions}>
-        {user.role === 'admin' && onOpenTeam && <Button label="Usuarios de la empresa" icon="people-outline" onPress={onOpenTeam} scale={scale} tone="secondary" />}
-        <Button label={closing ? 'Cerrando sesión' : 'Cerrar sesión'} icon="log-out-outline" busy={closing} scale={scale} tone="quiet" onPress={() => {
+        {user.role === 'admin' && host.allows('manageAccess') && onOpenTeam && <Button label="Usuarios de la empresa" icon="people-outline" onPress={host.onOpenSettings ?? onOpenTeam} scale={scale} tone="secondary" />}
+        <Button label={host.integrated ? closing ? 'Volviendo a Lumis' : 'Volver a Lumis' : closing ? 'Cerrando sesión' : 'Cerrar sesión'} icon={host.integrated ? 'arrow-back' : 'log-out-outline'} busy={closing} scale={scale} tone="quiet" onPress={() => {
           setClosing(true);
-          void run(onLogout, 'No se pudo cerrar sesión.').finally(() => setClosing(false));
+          void run(onLogout, host.integrated ? 'No se pudo volver a Lumis.' : 'No se pudo cerrar sesión.').finally(() => setClosing(false));
         }} />
       </View>
     </Page>
@@ -355,6 +373,7 @@ export function SettingsScreen({ user, onChangeTextSize, onBack }: {
   onChangeTextSize: (value: TextSize) => Promise<void> | void;
   onBack?: () => void;
 }) {
+  const styles = useReceptionStyles(baseStyles);
   const scale = factorFor(user.textSize);
   const [error, setError] = useState<string | null>(null);
 
@@ -401,6 +420,7 @@ function RadioButton({ label, checked, onPress, scale, disabled }: {
   scale: number;
   disabled?: boolean;
 }) {
+  const styles = useReceptionStyles(baseStyles);
   return (
     <Pressable
       accessibilityRole="radio"
@@ -425,6 +445,7 @@ export function TeamScreen({ user, users, status, loading = false, error, onRefr
   onCreateUser: (input: CreateReceptionUser) => Promise<void>;
   onBack?: () => void;
 }) {
+  const styles = useReceptionStyles(baseStyles);
   const scale = factorFor(user.textSize);
   const online = status !== 'offline';
   const [creating, setCreating] = useState(false);
@@ -486,6 +507,7 @@ function NewAccountForm({ onBack, scale, online, onCreate }: {
   online: boolean;
   onCreate: (input: CreateReceptionUser) => Promise<void>;
 }) {
+  const styles = useReceptionStyles(baseStyles);
   const [name, setName] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -534,7 +556,7 @@ function NewAccountForm({ onBack, scale, online, onCreate }: {
   );
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   flex: { flex: 1 },
   safeArea: { flex: 1, backgroundColor: colors.background },
   scroll: { flexGrow: 1, paddingHorizontal: 20, paddingVertical: 16 },

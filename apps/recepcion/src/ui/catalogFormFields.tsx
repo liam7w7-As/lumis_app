@@ -1,3 +1,4 @@
+import { useReceptionHost, useReceptionStyles } from './ReceptionHost';
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { createCatalogId } from '../lib/catalogId';
@@ -19,6 +20,8 @@ type Finish = CatalogProductInput['finishes'][number];
 function ChoiceTrigger({ label, value, onPress, scale, error, disabled }: {
   label: string; value: string | undefined; onPress: () => void; scale: number; error?: string; disabled?: boolean;
 }) {
+  const { colors } = useReceptionHost();
+  const styles = useReceptionStyles(baseStyles);
   return (
     <View style={styles.choice}>
       <Text style={[styles.label, { fontSize: 14 * scale }]}>{label}</Text>
@@ -152,6 +155,7 @@ const finishesPreset: Finish[] = [
 const tonesPreset = ['Cálida', 'Neutra', 'Fría'];
 
 function ChoiceChip({ label, color, checked, onPress, scale }: { label: string; color?: string; checked: boolean; onPress: () => void; scale: number }) {
+  const styles = useReceptionStyles(baseStyles);
   return (
     <Pressable accessibilityRole="checkbox" accessibilityState={{ checked }} onPress={onPress} style={[styles.chip, checked && styles.checked]}>
       {color && <View style={[styles.swatch, { backgroundColor: color }]} />}
@@ -161,6 +165,7 @@ function ChoiceChip({ label, color, checked, onPress, scale }: { label: string; 
 }
 
 function CustomTechnical({ kind, onClose, onSave, scale }: { kind: 'finish' | 'tone'; onClose: () => void; onSave: (name: string, color: string) => void; scale: number }) {
+  const styles = useReceptionStyles(baseStyles);
   const isFinish = kind === 'finish';
   const [name, setName] = useState('');
   const [color, setColor] = useState('');
@@ -203,6 +208,7 @@ export function TechnicalEditor({ scale, finishes, onFinishes, sizes, onSizes, s
   units: readonly string[];
   onAddUnit(name: string): Promise<void>;
 }) {
+  const styles = useReceptionStyles(baseStyles);
   const [dialog, setDialog] = useState<'finish' | 'tone' | null>(null);
   const [limitReached, setLimitReached] = useState(false);
   const finishOptions = [...finishesPreset, ...finishes.filter(finish => !finishesPreset.some(option => option.name === finish.name && option.color === finish.color))];
@@ -273,7 +279,7 @@ export function TechnicalEditor({ scale, finishes, onFinishes, sizes, onSizes, s
   );
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   choice: { gap: 6 },
   label: { color: colors.muted, fontFamily: fonts.medium },
   trigger: { minHeight: 56, justifyContent: 'space-between', alignItems: 'center', flexDirection: 'row', gap: 10, paddingHorizontal: 15, paddingVertical: 13, borderRadius: shape.input, borderWidth: 1, borderColor: colors.inputBorder, backgroundColor: colors.input },

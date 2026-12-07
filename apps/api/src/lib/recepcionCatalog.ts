@@ -76,15 +76,18 @@ async function inTransaction<T>(work: (connection: PoolConnection) => Promise<T>
     await connection.commit();
     return result;
   } catch (error) {
-    await connection.rollback();
+    await connection.rollback().catch(() => {});
     throw error;
   } finally {
     connection.release();
   }
 }
 
-export function getRecepcionCatalog({ businessId, role }: RecepcionUser) {
+export type ReceptionCatalogAuthorization = (connection: PoolConnection) => Promise<RecepcionUser>;
+
+export function getRecepcionCatalog(user: RecepcionUser, authorize?: ReceptionCatalogAuthorization) {
   return inTransaction(async connection => {
+    const { businessId, role } = authorize ? await authorize(connection) : user;
     const [categories] = await connection.execute<(RowDataPacket & CatalogCategory)[]>(
       'SELECT id, name FROM recepcion_categories WHERE business_id = ? ORDER BY name, id', [businessId],
     );
@@ -109,14 +112,15 @@ export function getRecepcionCatalog({ businessId, role }: RecepcionUser) {
   }, true);
 }
 
-export async function getRecepcionProductPhoto(businessId: number, id: string) {
-  const [rows] = await pool.execute<PhotoRow[]>(
-    'SELECT photo, photo_version AS version FROM recepcion_products WHERE business_id = ? AND id = ?',
-    [businessId, id],
-  );
-  const row = rows[0];
-  if (!row) throw notFound('La foto del producto no está disponible.');
-  return { base64: row.photo.toString('base64'), version: row.version };
+export async function getRecepcionProductPhoto(businessId: number, id: string, authorize?: ReceptionCatalogAuthorization) {
+  return inTransaction(async connection => {
+    if (authorize) await authorize(connection);
+    const [rows] = await connection.execute<PhotoRow[]>(
+      'SELECT photo, photo_version AS version FROM recepcion_products WHERE business_id = ? AND id = ?', [businessId, id]);
+    const row = rows[0];
+    if (!row) throw notFound('La foto del producto no está disponible.');
+    return { base64: row.photo.toString('base64'), version: row.version };
+  }, true);
 }
 
 function isDuplicate(error: unknown) {
@@ -253,35 +257,36 @@ async function saveProduct(
   }
 }
 
-export async function syncRecepcionCatalog(user: RecepcionUser, operation: CatalogOperation) {
-  if (user.role !== 'admin' && (operation.kind !== 'set-art' || !operation.done)) {
-    throw new ApiError(403, 'Solo un administrador de Recepción puede realizar esta acción.');
-  }
+export async function syncRecepcionCatalog(user: RecepcionUser, operation: CatalogOperation, authorize?: ReceptionCatalogAuthorization) {
   await inTransaction(async connection => {
-    if (!await claimOperation(connection, user, operation)) return;
+    const actor = authorize ? await authorize(connection) : user;
+    if (actor.role !== 'admin' && (operation.kind !== 'set-art' || !operation.done)) {
+      throw new ApiError(403, 'Solo un administrador de Recepción puede realizar esta acción.');
+    }
+    if (!await claimOperation(connection, actor, operation)) return;
     if (operation.kind === 'save-unit') {
-      await saveUnits(connection, user.businessId, [operation.name]);
+      await saveUnits(connection, actor.businessId, [operation.name]);
       return;
     }
     if (operation.kind === 'save-costing') {
-      await saveRecepcionCosting(connection, user.businessId, operation.costing);
-      await saveUnits(connection, user.businessId, [operation.costing.unit, ...operation.costing.materials.map(item => item.unit)]);
+      await saveRecepcionCosting(connection, actor.businessId, operation.costing);
+      await saveUnits(connection, actor.businessId, [operation.costing.unit, ...operation.costing.materials.map(item => item.unit)]);
       return;
     }
     if (operation.kind === 'save-product') {
-      await saveProduct(connection, user.businessId, operation);
+      await saveProduct(connection, actor.businessId, operation);
       return;
     }
     const productId = operation.kind === 'set-art' ? operation.productId : operation.lot.productId;
-    if (!await lockProduct(connection, user.businessId, productId)) {
+    if (!await lockProduct(connection, actor.businessId, productId)) {
       throw notFound('El producto no está disponible en tu empresa.');
     }
     if (operation.kind === 'set-art') {
       await connection.execute('UPDATE recepcion_products SET art_done = ? WHERE business_id = ? AND id = ?',
-        [operation.done ? 1 : 0, user.businessId, productId]);
+        [operation.done ? 1 : 0, actor.businessId, productId]);
       return;
     }
-    await addLot(connection, user.businessId, operation.lot, operation.supplier);
+    await addLot(connection, actor.businessId, operation.lot, operation.supplier);
   });
   return { ok: true };
 }

@@ -1,3 +1,4 @@
+import { useReceptionHost, useReceptionStyles } from './ReceptionHost';
 import { useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { catalogUnitKey, cleanCatalogUnit, validCatalogUnit } from '../lib/catalogUnits';
@@ -10,6 +11,8 @@ export function CatalogUnitField({ units, value, onChange, onAdd, scale, error, 
   units: readonly string[]; value: string; onChange(value: string): void; onAdd?(name: string): Promise<void>;
   scale: number; error?: string; disabled?: boolean; label?: string;
 }) {
+  const { colors } = useReceptionHost();
+  const styles = useReceptionStyles(baseStyles);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [adding, setAdding] = useState(false);
@@ -60,7 +63,7 @@ export function CatalogUnitField({ units, value, onChange, onAdd, scale, error, 
   </View>;
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   group: { gap: 6 }, label: { color: colors.muted, fontFamily: fonts.medium },
   trigger: { minHeight: 56, borderRadius: shape.input, borderWidth: 1, borderColor: colors.inputBorder, backgroundColor: colors.input, paddingHorizontal: 15, paddingVertical: 13, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   value: { color: colors.text, fontFamily: fonts.regular, flexShrink: 1 },

@@ -17,12 +17,15 @@ export interface CatalogPdfDocument {
   missingPhotos: number;
 }
 
-interface CatalogPdfInput {
+export interface CatalogPdfInput {
   catalog: CatalogSnapshot;
   products: readonly CatalogProduct[];
   options: CatalogExportOptions;
   role: ReceptionUser['role'];
   businessName: string;
+  primaryColor?: string;
+  logoDataUri?: string | null;
+  currency?: string;
   filterSummary: string;
   loadPhoto(productId: string, version: string): Promise<string | null>;
 }

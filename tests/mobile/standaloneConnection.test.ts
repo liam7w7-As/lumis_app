@@ -40,6 +40,8 @@ test('Lumis independiente conserva sus rutas, usuarios y envíos sin campos de N
   assert.equal(requests.at(-1)!.path, '/api/clients?search=Cliente&page=2&id=1001');
   await api.products('lumis-session', undefined, 2);
   assert.equal(requests.at(-1)!.path, '/api/products');
+  await api.products('lumis-session', { page: 2 });
+  assert.equal(requests.at(-1)!.path, '/api/products?page=2');
   await api.sales('lumis-session', { page: 2 });
   assert.equal(requests.at(-1)!.path, '/api/sales');
 

@@ -16,8 +16,8 @@ function prunePreviews(root: Directory) {
     }
   }
 }
-export async function generatePdfFile(html: string, fileName: string): Promise<PreparedPdf> {
-  const result = await Print.printToFileAsync({ html, base64: true });
+export async function generatePdfFile(html: string, fileName: string, size: { width?: number; height?: number } = {}): Promise<PreparedPdf> {
+  const result = await Print.printToFileAsync({ html, base64: true, ...size });
   if (!result.base64) throw new Error('No se pudo generar el archivo PDF.');
   const root = new Directory(Paths.cache, 'document-previews');
   try { prunePreviews(root); } catch { /* La limpieza no impide abrir el documento. */ }

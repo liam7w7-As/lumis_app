@@ -17,11 +17,13 @@ function harness(role = 'admin', create?: (body: unknown) => Promise<unknown>) {
     'react/jsx-runtime': { jsx, jsxs: jsx },
     'react-native': { Pressable: 'Pressable', Text: 'Text', TextInput: 'TextInput', View: 'View', StyleSheet: { create: (value: unknown) => value } },
     'expo-router': { useFocusEffect() {} },
-    '../lib/api': { api: { users: async () => ({ users: [] }), createUser: async (body: unknown, token: string) => { assert.equal(token, 'company-session'); calls.push(body); return create ? create(body) : { user: { id: 5, businessId: 11, name: 'Agente', username: 'agente', role: 'seller' } }; } } },
+    '../lib/api': { ApiError: Error, requestOnline: async () => ({ data: { users: [] } }), api: { users: async () => ({ users: [] }), createUser: async (body: unknown, token: string) => { assert.equal(token, 'company-session'); calls.push(body); return create ? create(body) : { user: { id: 5, businessId: 11, name: 'Agente', username: 'agente', role: 'seller' } }; } } },
+    '../lib/backend': { IS_NOVALED: false },
     '../context/AuthContext': { useAuth: () => ({ token: 'company-session', user: { id: 1, businessId: 11, role } }) },
     '../theme/ThemeContext': { useTheme: () => ({ colors: {} }) },
     '../lib/feedback': { feedback: { alert: (title: string) => alerts.push(title) } },
     './FormModal': { FormModal: 'FormModal' }, './PrimaryButton': { PrimaryButton: 'PrimaryButton' },
+    './ReceptionAccessControls': { ReceptionAccessControls: 'ReceptionAccessControls' },
   };
   const source = readFileSync(new URL('../../apps/mobile/src/components/TeamUsers.tsx', import.meta.url), 'utf8');
   const { outputText } = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });

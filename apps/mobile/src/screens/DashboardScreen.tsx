@@ -16,6 +16,8 @@ import { SegmentedTabs } from '../components/SegmentedTabs';
 import { MiniBarChart } from '../components/MiniBarChart';
 import { Logo } from '../components/Logo';
 import { api, ApiError, type DashboardPeriod, type DashboardStat, type DashboardStats } from '../lib/api';
+import { IS_NOVALED } from '../lib/backend';
+import { useReceptionModule } from '../receptionModule/ReceptionModuleProvider';
 
 const PERIODS: { key: DashboardPeriod; label: string }[] = [
   { key: 'hoy', label: 'Hoy' },
@@ -49,6 +51,7 @@ function StatCard({
 function DashboardScreenContent() {
   const tutorial = useTutorial();
   const { user, token } = useAuth();
+  const reception = useReceptionModule();
   const { refresh: refreshLicense } = useLicense();
   const { colors, dark } = useTheme();
   const { changeMode } = useBusiness();
@@ -140,7 +143,8 @@ function DashboardScreenContent() {
         <Text style={[styles.greeting, { color: colors.text }]}>Hola, {firstName}!</Text>
         <View style={styles.planCard}><LicenseStatusCard /></View>
 
-        <TutorialTarget id="modules" ><View style={styles.cards}>
+        <TutorialTarget id="modules"><View>
+          <View style={styles.cards}>
           <TutorialTarget id="quotes" style={{ flex: 1 }}><ActionCard
             title="Cotizaciones"
             onPress={() => { tutorial.notify('open-quotes'); router.push('/quotes'); }}
@@ -148,11 +152,23 @@ function DashboardScreenContent() {
             <Ionicons name="cart-outline" size={30} color={colors.onPrimary} />
           </ActionCard></TutorialTarget>
           <ActionCard
-            title="Punto de venta"
+            title={IS_NOVALED ? 'Punto de venta' : 'Ventas'}
             onPress={() => router.push('/pos')}
           >
             <Text style={[styles.dollar, { color: colors.onPrimary }]}>$</Text>
           </ActionCard>
+          </View>
+          {!IS_NOVALED && <View style={styles.cards}>
+            <ActionCard title="Recepción" onPress={() => router.push('/recepcion')}>
+              <View style={styles.moduleIcon}>
+                <Ionicons name="cube-outline" size={30} color={colors.onPrimary} />
+                {reception.status === 'denied' && <Ionicons name="lock-closed-outline" size={16} color={colors.onPrimary} />}
+              </View>
+            </ActionCard>
+            <ActionCard title="Mi catálogo" onPress={() => router.push('/mi-catalogo')}>
+              <Ionicons name="albums-outline" size={30} color={colors.onPrimary} />
+            </ActionCard>
+          </View>}
         </View></TutorialTarget>
 
         <View
@@ -232,6 +248,7 @@ const styles = StyleSheet.create({
     marginTop: 16,
   },
   planCard: { paddingHorizontal: 24 },
+  moduleIcon: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   dollar: {
     color: '#fff',
     fontSize: 30,

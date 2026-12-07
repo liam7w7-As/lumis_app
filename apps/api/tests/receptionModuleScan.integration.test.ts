@@ -1,0 +1,265 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import test from 'node:test';
+import type { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
+import type { ReceptionSheet, ReceptionSheetReader } from '../src/lib/recepcionVision';
+import type { QuoteImageReader } from '../src/lib/quoteVision';
+
+const sheet = (name = 'Ficha revisada'): ReceptionSheet => ({
+  name, subtitle: null, description: 'Datos visibles', category: null, finishes: [], sizes: [], tones: [],
+  unit: 'Caja', measurements: [{ name: 'Peso', value: 0, unit: 'kg' }],
+  unitCost: null, salePrice: 0, quantity: null, supplier: null,
+});
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+test('el escaneo de Recepción integrada comparte cupos, reservas y sesiones con Lumis', {
+  skip: process.env.LUMIS_INTEGRATION_TEST !== '1', timeout: 180000,
+}, async t => {
+  await import('dotenv/config');
+  const host = process.env.DB_HOST || 'localhost';
+  assert.ok(['localhost', '127.0.0.1', '::1'].includes(host), 'Esta prueba solo admite MySQL local.');
+  const database = 'lumis_reception_scan_test_' + process.pid + '_' + Date.now();
+  process.env.DB_NAME = database;
+  process.env.JWT_SECRET = 'reception-scan-test-only-' + database;
+  process.env.OPENAI_API_KEY = 'fake-test-key-never-sent';
+  const { config } = await import('../src/config');
+  const mysql = await import('mysql2/promise');
+  const db = await mysql.createConnection({ host, port: config.db.port, user: config.db.user,
+    password: config.db.password, multipleStatements: true });
+  let closeServer: (() => Promise<void>) | undefined;
+  let closePool: (() => Promise<void>) | undefined;
+  const gates = new Set<() => void>();
+  t.after(async () => {
+    gates.forEach(release => release());
+    await closeServer?.();
+    await closePool?.();
+    assert.match(database, /^lumis_reception_scan_test_\d+_\d+$/);
+    await db.query('DROP DATABASE IF EXISTS ' + database);
+    await db.end();
+  });
+  const { runMigrations } = await import('../src/db/migrate');
+  await runMigrations();
+  await db.changeUser({ database });
+  const { pool } = await import('../src/db/pool');
+  closePool = () => pool.end();
+  const { hashPassword } = await import('../src/lib/password');
+  const { signToken } = await import('../src/lib/jwt');
+  const { createRecepcionUser } = await import('../src/lib/recepcionAccounts');
+  const { monthKey } = await import('../src/lib/plans');
+  const { ApiError } = await import('../src/middlewares/errorHandler');
+  const { createApp } = await import('../src/app');
+  let receptionReads = 0, quoteReads = 0;
+  let receptionReader: ReceptionSheetReader = async () => sheet();
+  let quoteReader: QuoteImageReader = async () => [{ name: 'Artículo', quantity: 1, unit: null, unitPrice: 0, codigoInterno: null }];
+  const server = createApp({
+    receptionSheetReader: async image => { receptionReads++; return receptionReader(image); },
+    quoteImageReader: async image => { quoteReads++; return quoteReader(image); },
+  }).listen(0, '127.0.0.1');
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  closeServer = () => new Promise<void>((resolve, reject) => {
+    server.closeAllConnections();
+    server.close(error => error ? reject(error) : resolve());
+  });
+  const base = 'http://127.0.0.1:' + (server.address() as { port: number }).port;
+  const prefix = '/api/modules/recepcion';
+  const image = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1]).toString('base64');
+  const otherImage = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 2]).toString('base64');
+  const call = async (route: string, token?: string, method = 'GET', body?: unknown, status = 200) => {
+    const response = await fetch(base + route, {
+      method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const result = await response.json();
+    assert.equal(response.status, status, route + ': ' + JSON.stringify(result));
+    if (route.startsWith(prefix)) assert.equal(response.headers.get('Cache-Control'), 'no-store');
+    return result;
+  };
+  const business = async (name: string) => {
+    const [row] = await db.execute<ResultSetHeader>('INSERT INTO business (nombre) VALUES (?)', [name]);
+    return row.insertId;
+  };
+  const businessA = await business('Escaneo Lumis A'), businessB = await business('Escaneo Lumis B');
+  const legacyBusiness = await business('Recepción independiente');
+  const password = 'scan-integration-test-only';
+  const passwordHash = await hashPassword(password);
+  const account = async (businessId: number, username: string, role = 'admin') => {
+    const [row] = await db.execute<ResultSetHeader>(
+      'INSERT INTO users (business_id,name,username,email,password_hash,role) VALUES (?,?,?,?,?,?)',
+      [businessId, username, username, null, passwordHash, role]);
+    return { id: row.insertId, token: signToken(row.insertId) };
+  };
+  const admin = await account(businessA, 'scan_owner'), other = await account(businessB, 'scan_other');
+  const seller = await account(businessA, 'scan_seller', 'seller');
+  await db.execute("INSERT INTO business_licenses (business_id,plan) VALUES (?,'free'),(?,'free')", [businessA, businessB]);
+  const legacy = await createRecepcionUser(legacyBusiness, { name: 'Legacy', username: 'scan_legacy', password, role: 'admin' });
+  assert.ok(legacy);
+  const legacySession = await call('/api/recepcion/login', undefined, 'POST', { username: 'scan_legacy', password });
+  const session = (await call(prefix + '/session', admin.token)).session;
+  assert.notEqual(session.memberId, admin.id, 'La licencia usa el ID Lumis, no el ID de miembro.');
+  const scan = (scanId = randomUUID(), status = 200, token = admin.token, base64 = image) =>
+    call(prefix + '/scan', token, 'POST', { scanId, base64 }, status);
+  const quote = (scanId = randomUUID(), status = 200) =>
+    call('/api/quotes/scan', admin.token, 'POST', { scanId, base64: image }, status);
+  const usage = async (businessId = businessA, period = 'lifetime') => {
+    const [rows] = await db.query<RowDataPacket[]>(
+      "SELECT used FROM license_usage WHERE business_id=? AND meter='scans' AND period_key=?", [businessId, period]);
+    return Number(rows[0]?.used ?? 0);
+  };
+  const reset = async (used = 0) => {
+    await db.execute("UPDATE business_licenses SET plan='free',status='active',expires_at=NULL WHERE business_id=?", [businessA]);
+    await db.execute("INSERT INTO license_usage (business_id,meter,period_key,used) VALUES (?,'scans','lifetime',?) ON DUPLICATE KEY UPDATE used=VALUES(used)", [businessA, used]);
+    receptionReader = async () => sheet();
+    quoteReader = async () => [{ name: 'Artículo', quantity: 1, unit: null, unitPrice: 0, codigoInterno: null }];
+  };
+  const waitReader = (kind: 'reception' | 'quote') => {
+    const started = deferred(), finish = deferred();
+    gates.add(finish.resolve);
+    if (kind === 'reception') receptionReader = async () => { started.resolve(); await finish.promise; return sheet(); };
+    else quoteReader = async () => { started.resolve(); await finish.promise; return [{ name: 'Artículo', quantity: 1, unit: null, unitPrice: 0, codigoInterno: null }]; };
+    return { started: started.promise, finish: finish.resolve };
+  };
+
+  await t.test('solo acepta administradores Lumis y valida fotos antes de usar IA', async () => {
+    await call(prefix + '/scan', undefined, 'POST', { scanId: randomUUID(), base64: image }, 401);
+    await scan(randomUUID(), 401, legacySession.token);
+    await call('/api/recepcion/scan', admin.token, 'POST', { scanId: randomUUID(), base64: image }, 401);
+    await scan(randomUUID(), 403, seller.token);
+    for (const access of ['view', 'design']) {
+      await call(prefix + '/access/' + seller.id, admin.token, 'PUT', { access });
+      assert.equal((await scan(randomUUID(), 403, seller.token)).code, 'RECEPTION_ACTION_DENIED');
+    }
+    await call(prefix + '/scan', admin.token, 'POST', { scanId: randomUUID(), base64: image, businessId: businessB }, 400);
+    await scan(randomUUID(), 400, admin.token, 'archivo-invalido');
+    const oversized = Buffer.alloc(500001); Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(oversized);
+    await scan(randomUUID(), 413, admin.token, oversized.toString('base64'));
+    assert.equal(receptionReads, 0);
+    assert.equal((await call(prefix + '/session', admin.token)).session.permissions.scan, true);
+  });
+
+  await t.test('cobra una sola vez, conserva campos vacíos y recupera la lectura con el cupo agotado', async () => {
+    const id = randomUUID(), before = receptionReads;
+    const first = await scan(id);
+    assert.deepEqual(first.sheet, sheet());
+    assert.equal(await usage(), 1);
+    await reset(5);
+    assert.deepEqual(await scan(id), first);
+    assert.equal(receptionReads, before + 1);
+    assert.equal((await scan(id, 409, admin.token, otherImage)).code, 'SCAN_ID_REUSED');
+    assert.equal((await scan(randomUUID(), 403)).code, 'PLAN_LIMIT_REACHED');
+    assert.equal((await call(prefix + '/session', admin.token)).session.permissions.scan, false);
+    assert.equal(await usage(), 5);
+    const isolated = await scan(id, 200, other.token);
+    assert.deepEqual(isolated.sheet, sheet());
+    assert.equal(await usage(businessB), 1);
+    const [products] = await db.query<RowDataPacket[]>('SELECT COUNT(*) AS total FROM recepcion_products WHERE business_id=?', [businessA]);
+    assert.equal(Number(products[0].total), 0, 'Escanear no registra mercadería sin confirmación.');
+  });
+
+  await t.test('la última reserva de Recepción bloquea cotizaciones y lecturas duplicadas', async () => {
+    await reset(4);
+    const gate = waitReader('reception'), id = randomUUID(), quoteBefore = quoteReads;
+    const running = scan(id);
+    await gate.started;
+    assert.equal((await scan(id, 409)).code, 'SCAN_PENDING');
+    assert.equal((await scan(randomUUID(), 409)).code, 'SCAN_PENDING');
+    assert.equal((await quote(randomUUID(), 409)).code, 'SCAN_PENDING');
+    assert.equal(quoteReads, quoteBefore);
+    gate.finish(); await running;
+    assert.equal(await usage(), 5);
+  });
+
+  await t.test('la reserva de cotización también protege el último cupo frente a Recepción', async () => {
+    await reset(4);
+    const gate = waitReader('quote'), before = receptionReads;
+    const running = quote();
+    await gate.started;
+    assert.equal((await scan(randomUUID(), 409)).code, 'SCAN_PENDING');
+    assert.equal(receptionReads, before);
+    gate.finish(); await running;
+    assert.equal(await usage(), 5);
+  });
+
+  await t.test('dos módulos pueden consumir las dos últimas reservas sin sobrepasar el cupo', async () => {
+    await reset(3);
+    const receptionGate = waitReader('reception'), quoteGate = waitReader('quote');
+    const first = scan(); await receptionGate.started;
+    const second = quote(); await quoteGate.started;
+    await scan(randomUUID(), 409);
+    receptionGate.finish(); quoteGate.finish(); await Promise.all([first, second]);
+    assert.equal(await usage(), 5);
+  });
+
+  await t.test('el fallo del proveedor libera reserva y no cobra hasta que el mismo escaneo finaliza', async () => {
+    await reset(4);
+    const id = randomUUID();
+    receptionReader = async () => { throw new ApiError(503, 'Proveedor no disponible', 'SCAN_PROVIDER_UNAVAILABLE'); };
+    await scan(id, 503);
+    assert.equal(await usage(), 4);
+    const [rows] = await db.query<RowDataPacket[]>('SELECT state FROM recepcion_sheet_scans WHERE business_id=? AND user_id=? AND scan_id=?', [businessA, session.memberId, id]);
+    assert.equal(rows[0].state, 'failed');
+    receptionReader = async () => sheet('Recuperada');
+    assert.equal((await scan(id)).sheet.name, 'Recuperada');
+    assert.equal(await usage(), 5);
+  });
+
+  await t.test('una respuesta vieja no pisa una lectura recuperada ni consume dos veces', async () => {
+    await reset();
+    const id = randomUUID(), gate = waitReader('reception');
+    const old = scan(id, 409); await gate.started;
+    await db.execute('UPDATE recepcion_sheet_scans SET started_at=DATE_SUB(UTC_TIMESTAMP(),INTERVAL 121 SECOND) WHERE business_id=? AND user_id=? AND scan_id=?', [businessA, session.memberId, id]);
+    receptionReader = async () => sheet('Resultado nuevo');
+    const current = await scan(id);
+    gate.finish();
+    assert.equal((await old).code, 'SCAN_PENDING');
+    assert.deepEqual(await scan(id), current);
+    assert.equal(await usage(), 1);
+  });
+
+  await t.test('deshabilitar o bajar el rol durante la lectura impide entregar o cobrar el resultado', async () => {
+    for (const change of ['disabled', 'role'] as const) {
+      await reset();
+      const gate = waitReader('reception');
+      const running = scan(randomUUID(), change === 'disabled' ? 401 : 403); await gate.started;
+      if (change === 'disabled') await db.execute('UPDATE users SET enabled=0 WHERE id=?', [admin.id]);
+      else await db.execute("UPDATE users SET role='seller' WHERE id=?", [admin.id]);
+      gate.finish(); await running;
+      assert.equal(await usage(), 0);
+      await db.execute("UPDATE users SET enabled=1,role='admin' WHERE id=?", [admin.id]);
+    }
+  });
+
+  await t.test('al vencer la licencia durante IA el resultado queda sin cargo y la sesión permite consulta', async () => {
+    await reset();
+    await db.execute("UPDATE business_licenses SET plan='pro',expires_at='2099-01-01' WHERE business_id=?", [businessA]);
+    const before = await usage(businessA, monthKey());
+    const gate = waitReader('reception'), running = scan(randomUUID(), 403); await gate.started;
+    await db.execute("UPDATE business_licenses SET expires_at='2000-01-01' WHERE business_id=?", [businessA]);
+    gate.finish(); assert.equal((await running).code, 'LICENSE_EXPIRED');
+    assert.equal(await usage(businessA, monthKey()), before);
+    const readonly = (await call(prefix + '/session', admin.token)).session;
+    assert.equal(readonly.readOnly, true); assert.equal(readonly.permissions.scan, false);
+  });
+
+  await t.test('los periodos mensuales se respetan y Recepción independiente sigue sin licencia ni cupos', async () => {
+    await reset(5);
+    await db.execute("UPDATE business_licenses SET plan='pro',expires_at='2099-01-01' WHERE business_id=?", [businessB]);
+    await db.execute("INSERT INTO license_usage (business_id,meter,period_key,used) VALUES (?,'scans','1900-01',50)", [businessB]);
+    await scan(randomUUID(), 200, other.token);
+    assert.equal(await usage(businessB, monthKey()), 1);
+    receptionReader = async () => sheet();
+    for (let i = 0; i < 6; i++) await call('/api/recepcion/scan', legacySession.token, 'POST', { scanId: randomUUID(), base64: image });
+    assert.equal(await usage(legacyBusiness), 0);
+    const [rows] = await db.query<RowDataPacket[]>('SELECT COUNT(*) AS total FROM recepcion_sheet_scans WHERE business_id=? AND period_key IS NULL', [legacyBusiness]);
+    assert.equal(Number(rows[0].total), 6);
+    assert.equal(await usage(), 5);
+    const sql = await fs.readFile(path.join(process.cwd(), 'migrations', '038_recepcion_scan_reservations.sql'), 'utf8');
+    await db.query(sql); await db.query(sql);
+    assert.equal(await usage(), 5);
+  });
+});

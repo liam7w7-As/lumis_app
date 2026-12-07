@@ -1,10 +1,11 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
 import { Image, StyleSheet } from 'react-native';
 import type { ReceptionSheet } from '../lib/catalogSheet';
 import { createCatalogId } from '../lib/catalogId';
 import { Card, ProductPhotoBox } from './catalogUi';
 import { Button, describeError, Notice, Page, Title } from './ReceptionScreens';
+import { useReceptionHost } from './ReceptionHost';
 
 export interface SheetReaderProps {
   online: boolean;
@@ -18,13 +19,21 @@ export function ProductScanEntry({ scale, online, onPickPhoto, onReadSheet, onRe
   onManual(photo?: string): void;
   onBack(): void;
 }) {
+  const host = useReceptionHost();
+  const canScan = host.allows('scan');
   const [photo, setPhoto] = useState<string>();
+  const [attempted, setAttempted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  const image = useRef<{ photo: string; id: string } | null>(null);
+  const image = useRef<{ photo: string; id: string; attempted: boolean } | null>(null);
   const controller = useRef<AbortController | null>(null);
   const active = useRef(true);
   const running = useRef(false);
+  const canRecover = attempted && !host.readOnly && host.allows('writeCatalog');
+
+  useEffect(() => {
+    if (!canScan && !canRecover) { controller.current?.abort(); running.current = false; }
+  }, [canScan, canRecover]);
 
   useFocusEffect(useCallback(() => {
     active.current = true;
@@ -37,7 +46,8 @@ export function ProductScanEntry({ scale, online, onPickPhoto, onReadSheet, onRe
   }, []));
 
   async function read(source?: 'camera' | 'library') {
-    if (running.current || !online) return;
+    const recovering = !source && !!image.current?.attempted && !host.readOnly && host.allows('writeCatalog');
+    if (running.current || !online || (!canScan && !recovering)) return;
     running.current = true;
     setBusy(true);
     setError(undefined);
@@ -47,12 +57,15 @@ export function ProductScanEntry({ scale, online, onPickPhoto, onReadSheet, onRe
       if (source) {
         const selected = await onPickPhoto(source);
         if (!active.current || request.signal.aborted || !selected) return;
-        image.current = { photo: selected, id: createCatalogId() };
+        image.current = { photo: selected, id: createCatalogId(), attempted: false };
+        setAttempted(false);
         setPhoto(selected);
       }
       const current = image.current;
       if (!current) return;
-      const sheet = await onReadSheet(current.photo, current.id, request.signal);
+      current.attempted = true;
+      setAttempted(true);
+      const sheet = await (host.readSheet ?? onReadSheet)(current.photo, current.id, request.signal);
       if (active.current && !request.signal.aborted) onRead(sheet, current.photo);
     } catch (cause) {
       if (active.current && !request.signal.aborted) setError(describeError(cause, 'No se pudo leer la ficha. Puedes continuar escribiendo.'));
@@ -74,9 +87,12 @@ export function ProductScanEntry({ scale, online, onPickPhoto, onReadSheet, onRe
       {busy && <Notice message="Leyendo la ficha, un momento…" scale={scale} tone="warning" />}
       {!!error && <Notice message={error} scale={scale} />}
       {!online && <Notice message="El escaneo necesita internet. Puedes registrar el producto escribiendo." tone="warning" scale={scale} />}
-      <Button label="Escanear ficha con la cámara" icon="camera-outline" onPress={() => void read('camera')} disabled={busy || !online} scale={scale} />
-      <Button label="Escanear ficha de la galería" icon="images-outline" onPress={() => void read('library')} disabled={busy || !online} scale={scale} tone="secondary" />
-      {!!photo && !!error && <Button label="Reintentar lectura" icon="refresh-outline" disabled={!online || busy} onPress={() => void read()} scale={scale} tone="secondary" />}
+      {!canScan && <Notice message={canRecover
+        ? 'No hay nuevas lecturas disponibles. Puedes reintentar esta ficha o continuar escribiendo.'
+        : 'La lectura de fichas no está disponible con tu acceso actual. Puedes continuar escribiendo.'} tone="warning" scale={scale} />}
+      <Button label="Escanear ficha con la cámara" icon="camera-outline" onPress={() => void read('camera')} disabled={busy || !online || !canScan} scale={scale} />
+      <Button label="Escanear ficha de la galería" icon="images-outline" onPress={() => void read('library')} disabled={busy || !online || !canScan} scale={scale} tone="secondary" />
+      {!!photo && !!error && <Button label="Reintentar lectura" icon="refresh-outline" disabled={!online || busy || (!canScan && !canRecover)} onPress={() => void read()} scale={scale} tone="secondary" />}
       <Button label={photo ? 'Continuar escribiendo' : 'Escribir a mano'} icon="create-outline" onPress={manual} scale={scale} tone="secondary" />
     </Card>
   </Page>;

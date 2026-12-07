@@ -33,6 +33,7 @@ interface CatalogSyncOptions {
   fetchPhoto(productId: string): Promise<{ base64: string; version: string }>;
   changed?(state: CatalogSyncSnapshot): void;
   accessChanged?(failure: unknown): void;
+  shouldRevokeAccess?(failure: unknown): boolean;
 }
 
 export function emptyCatalog(): CatalogSnapshot {
@@ -105,7 +106,7 @@ function syncErrorMessage(failure: unknown): string {
 }
 
 export function createCatalogSync({
-  scope, store, fetchCatalog, apply, fetchPhoto, changed, accessChanged,
+  scope, store, fetchCatalog, apply, fetchPhoto, changed, accessChanged, shouldRevokeAccess = isAccessError,
 }: CatalogSyncOptions) {
   let remote = emptyCatalog();
   let operations: CatalogOperation[] = [];
@@ -115,6 +116,7 @@ export function createCatalogSync({
   let lastSyncAt: number | null = null;
   let error: string | null = null;
   let online = false;
+  let writable = true;
   let stopped = false;
   let requested = false;
   let initialization: Promise<void> | null = null;
@@ -172,11 +174,12 @@ export function createCatalogSync({
     let failedOperation: unknown;
     for (const operation of operations) {
       if (stopped || !online) return;
+      if (!writable) break;
       try {
         await apply(operation);
         acknowledged.push(operation);
       } catch (failure) {
-        if (!acknowledged.length || isAccessError(failure)) throw failure;
+        if (!acknowledged.length || shouldRevokeAccess(failure)) throw failure;
         failed = true;
         failedOperation = failure;
         break;
@@ -213,11 +216,17 @@ export function createCatalogSync({
           await syncOnce();
         } catch (failure) {
           if (stopped) return;
-          if (isAccessError(failure)) {
+          if (shouldRevokeAccess(failure)) {
             revokeAccess(failure);
             return;
           }
           error = syncErrorMessage(failure);
+          // A license or action restriction is not a revoked identity. Keep the
+          // SQLite outbox and allow reads until renewed permissions are fetched.
+          if ((failure as { status?: number })?.status === 403) {
+            writable = false;
+            accessChanged?.(failure);
+          }
         }
       }
     } catch {
@@ -253,7 +262,7 @@ export function createCatalogSync({
       });
       return isVisible() ? result.base64 : null;
     } catch (failure) {
-      if (isAccessError(failure)) revokeAccess(failure);
+      if (shouldRevokeAccess(failure)) revokeAccess(failure);
       return null;
     }
   }
@@ -267,10 +276,16 @@ export function createCatalogSync({
       if (online) void refresh();
     },
     refresh,
+    setWritable(value: boolean) {
+      if (stopped || writable === value) return;
+      writable = value;
+      if (writable && online) void refresh();
+    },
     async enqueue(operation: CatalogOperation) {
       await initialize();
       await write(async () => {
         if (stopped) throw new Error('La sesión cambió antes de guardar.');
+        if (!writable) throw new Error('Tu acceso actual es de consulta. No se guardó ningún cambio.');
         await store.enqueue(scope, operation);
         if (stopped) return;
         operations = [...operations, operation];

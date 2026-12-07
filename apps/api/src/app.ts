@@ -12,6 +12,11 @@ import { dashboardRouter } from './routes/dashboard';
 import { healthRouter } from './routes/health';
 import { productsRouter } from './routes/products';
 import { recepcionRouter, receptionScanRouter } from './routes/recepcion';
+import { receptionModuleRouter } from './routes/receptionModule';
+import { supplierCatalogRouter } from './routes/supplierCatalog';
+import { createSupplierCatalogScanRouter } from './routes/supplierCatalogScan';
+import type { SupplierCatalogImageReader } from './lib/supplierCatalogVision';
+import { createReceptionModuleScanRouter } from './routes/receptionModuleScan';
 import type { ReceptionSheetReader } from './lib/recepcionVision';
 import { quotesRouter } from './routes/quotes';
 import { salesRouter } from './routes/sales';
@@ -23,8 +28,9 @@ import { licenseRouter } from './routes/license';
 import { createQuoteScanRouter } from './routes/quoteScan';
 import type { QuoteImageReader } from './lib/quoteVision';
 import { offlineSync } from './middlewares/offlineSync';
+import { requestShapeLimits } from './middlewares/requestShapeLimits';
 
-export function createApp(options: { quoteImageReader?: QuoteImageReader; receptionSheetReader?: ReceptionSheetReader } = {}) {
+export function createApp(options: { quoteImageReader?: QuoteImageReader; receptionSheetReader?: ReceptionSheetReader; supplierCatalogImageReader?: SupplierCatalogImageReader } = {}) {
   const app = express();
   app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
   app.use(cors({ origin: config.corsOrigin, exposedHeaders: ['X-Lumis-Offline-Version', 'X-Lumis-Document-Version', 'X-Lumis-Operation-Replayed'] }));
@@ -34,7 +40,9 @@ export function createApp(options: { quoteImageReader?: QuoteImageReader; recept
   app.use('/api/sales', express.json({ limit: '12mb' }));
   app.use('/api/business', express.json({ limit: '12mb' }));
   app.use('/api/quotes/scan', express.json({ limit: '12mb' }));
+  app.use('/api/catalog', express.json({ limit: '6mb' }));
   app.use(express.json({ limit: '1mb' }));
+  app.use('/api', requestShapeLimits);
   app.use('/api', offlineSync);
 
   app.use('/uploads', uploadsRouter);
@@ -49,6 +57,10 @@ export function createApp(options: { quoteImageReader?: QuoteImageReader; recept
   app.use('/api/clients', clientsRouter);
   app.use('/api/dashboard', dashboardRouter);
   app.use('/api/products', productsRouter);
+  app.use('/api/catalog/scan', createSupplierCatalogScanRouter(options.supplierCatalogImageReader));
+  app.use('/api/catalog', supplierCatalogRouter);
+  app.use('/api/modules/recepcion/scan', createReceptionModuleScanRouter(options.receptionSheetReader));
+  app.use('/api/modules/recepcion', receptionModuleRouter);
   app.use('/api/recepcion/scan', receptionScanRouter(options.receptionSheetReader));
   app.use('/api/recepcion', recepcionRouter);
   app.use('/api/quotes/scan', createQuoteScanRouter(options.quoteImageReader));

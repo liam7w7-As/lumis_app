@@ -7,7 +7,7 @@ import { openReceptionSyncStore } from '../lib/sqlite';
 import { createReceptionSync, type ReceptionSyncSnapshot } from '../lib/sync';
 import type { CreateReceptionUser, ReceptionSession, ReceptionUser, TextSize } from '../lib/types';
 
-interface ReceptionContextValue {
+export interface ReceptionContextValue {
   loading: boolean;
   online: boolean;
   notice: string | null;
@@ -22,6 +22,11 @@ interface ReceptionContextValue {
 }
 
 const ReceptionContext = createContext<ReceptionContextValue | null>(null);
+
+/** The integrated module receives the already authenticated Lumis identity. */
+export function ReceptionSessionBridge({ value, children }: { value: ReceptionContextValue; children: ReactNode }) {
+  return <ReceptionContext.Provider value={value}>{children}</ReceptionContext.Provider>;
+}
 type SyncEngine = ReturnType<typeof createReceptionSync>;
 const isOnline = (state: Network.NetworkState) =>
   state.isConnected !== false && state.isInternetReachable !== false;

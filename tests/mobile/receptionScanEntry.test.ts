@@ -15,7 +15,7 @@ function deferred<T>() {
 const sheet: ReceptionSheet = { name: 'Plafón', subtitle: null, description: null, category: null,
   finishes: [], sizes: [], tones: [], unitCost: null, salePrice: null, quantity: null, supplier: null };
 
-function harness(online = true) {
+function harness(online = true, host: { readOnly?: boolean; allows?: (action?: string) => boolean; readSheet?: (photo: string, id: string, signal: AbortSignal) => Promise<ReceptionSheet> } = {}) {
   const hooks: any[] = [];
   let cursor = 0, focused = true, focusCleanup: (() => void) | undefined, id = 0, picks = 0;
   let runFocus: (() => void) | undefined;
@@ -31,12 +31,14 @@ function harness(online = true) {
       },
       useRef(initial: unknown) { const index = cursor++; if (!(index in hooks)) hooks[index] = { current: initial }; return hooks[index]; },
       useCallback(value: unknown) { return value; },
+      useEffect() {},
     },
     'react/jsx-runtime': { jsx, jsxs: jsx },
     'expo-router': { useFocusEffect(callback: () => (() => void)) { if (!runFocus) { runFocus = () => { focusCleanup = callback(); }; runFocus(); } } },
     'react-native': { Image: 'Image', StyleSheet: { create: (value: unknown) => value } },
     '../lib/catalogId': { createCatalogId: () => 'scan-' + (++id) },
     './catalogUi': { Card: 'Card', ProductPhotoBox: 'Photo' },
+    './ReceptionHost': { useReceptionHost: () => ({ allows: () => true, ...host }) },
     './ReceptionScreens': { Button: 'Button', Notice: 'Notice', Page: 'Page', Title: 'Title',
       describeError: (error: Error, fallback: string) => error?.message || fallback },
   };
@@ -123,4 +125,54 @@ test('volver tras interrumpir la lectura permite reintentar sin que la respuesta
   assert.deepEqual(app.applied, []);
   app.calls[1].reply.resolve(sheet); await tick();
   assert.equal(app.applied.length, 1);
+});
+
+test('el acceso de consulta no inicia lecturas y conserva la entrada manual', async () => {
+  const app = harness(true, { allows: () => false }); app.render();
+  assert.equal(app.button('Escanear ficha de la galería').props.disabled, true);
+  app.button('Escanear ficha de la galería').props.onPress(); await tick();
+  assert.equal(app.picks, 0);
+  assert.equal(app.calls.length, 0);
+  app.button('Escribir a mano').props.onPress();
+  assert.deepEqual(app.manualPhotos, [undefined]);
+});
+
+test('Recepción integrada usa el lector del host con el mismo identificador y señal de cancelación', async () => {
+  const calls: { photo: string; id: string; signal: AbortSignal }[] = [];
+  const app = harness(true, { readSheet: async (photo, id, signal) => {
+    calls.push({ photo, id, signal }); return sheet;
+  } }); app.render();
+  app.button('Escanear ficha de la galería').props.onPress(); await tick();
+  assert.equal(app.calls.length, 0, 'Nunca se llama al lector de la APK independiente.');
+  assert.equal(calls[0].photo, 'test-photo');
+  assert.equal(calls[0].id, 'scan-1');
+  assert.equal(calls[0].signal.aborted, false);
+  assert.equal(app.applied.length, 1);
+});
+
+test('agotado el cupo, solo puede recuperarse la misma lectura ya intentada; no se selecciona otra foto', async () => {
+  let scanAllowed = true;
+  const app = harness(true, { allows: action => action !== 'scan' || scanAllowed }); app.render();
+  app.button('Escanear ficha de la galería').props.onPress(); await tick();
+  app.calls[0].reply.reject(new Error('La confirmación tardó demasiado.')); await tick();
+  scanAllowed = false; app.render();
+  assert.equal(app.button('Escanear ficha de la galería').props.disabled, true);
+  assert.equal(app.button('Reintentar lectura').props.disabled, false);
+  app.button('Reintentar lectura').props.onPress(); await tick();
+  assert.equal(app.calls[1].id, app.calls[0].id);
+  assert.equal(app.picks, 1);
+  app.calls[1].reply.resolve(sheet); await tick();
+  assert.equal(app.applied.length, 1);
+});
+
+test('el cambio a consulta bloquea también recuperar lecturas pendientes', async () => {
+  let writable = true;
+  const host = { readOnly: false, allows: () => writable };
+  const app = harness(true, host); app.render();
+  app.button('Escanear ficha de la galería').props.onPress(); await tick();
+  app.calls[0].reply.reject(new Error('No se recibió la confirmación.')); await tick();
+  writable = false; host.readOnly = true; app.render();
+  assert.equal(app.button('Reintentar lectura').props.disabled, true);
+  app.button('Reintentar lectura').props.onPress(); await tick();
+  assert.equal(app.calls.length, 1);
 });

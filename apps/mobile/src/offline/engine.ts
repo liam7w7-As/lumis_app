@@ -177,7 +177,7 @@ export function createOfflineEngine(io: IO) {
                     let reply: Reply;
                     try {
                         const query = new URLSearchParams();
-                        if ((io.connected && !['branches', 'agents'].includes(kind)) || kind === 'clients') query.set('page',String(page));
+                        if ((io.connected && !['branches', 'agents'].includes(kind)) || kind === 'clients' || kind === 'products') query.set('page',String(page));
                         if (kind === 'sales') query.set('estadoVenta',saleState);
                         reply = await io.send('/api/' + kind + (query.size ? '?' + query.toString() : ''), { timeoutMs: 15000 });
                     }

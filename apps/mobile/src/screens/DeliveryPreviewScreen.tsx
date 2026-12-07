@@ -50,7 +50,7 @@ export function DeliveryPreviewScreen({ saleId, documentType = 'delivery' }: {
       if (documentType === 'delivery' && !sale.deliverySnapshot)
         throw new Error('No se pudieron obtener los datos de la nota de entrega. Vuelve a abrir el documento o actualiza la API.');
       try {
-        return { pdf: await downloadNovaledPdf(documentType, saleId, fileName, token, documentType === 'delivery' ? signature : { showPaymentSummary }), fileName, title: (documentType === 'sale' ? 'Nota de venta #' : 'Nota de entrega #') + (namedDocument.number ?? namedDocument.id), warnings: [] };
+        return { pdf: await downloadNovaledPdf(documentType, saleId, fileName, token, documentType === 'delivery' ? signature : { showPaymentSummary }), fileName, title: (documentType === 'sale' ? 'Nota de venta #' : 'Nota de entrega #') + (namedDocument.number ?? namedDocument.id), warnings: [], confirmation: { kind: documentType, id: saleId, number: namedDocument.number ?? namedDocument.id } };
       } catch (error) {
         if (!/network request failed|failed to fetch|networkerror|tardó demasiado/i.test(String(error))) throw error;
       }
@@ -79,6 +79,7 @@ export function DeliveryPreviewScreen({ saleId, documentType = 'delivery' }: {
       fileName,
       title: (documentType === 'sale' ? 'Nota de venta #' : 'Nota de entrega #') + (localSale.number ?? localSale.id),
       warnings: images.warnings,
+      confirmation: { kind: documentType, id: saleId, number: localSale.number ?? localSale.id },
     };
   }, [saleId, documentType, signature, showPaymentSummary]);
   const canChooseSignature = documentType === 'delivery';

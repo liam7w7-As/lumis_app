@@ -15,6 +15,9 @@ import { LicenseProvider } from '../src/context/LicenseContext';
 import { ThemeProvider, useTheme } from '../src/theme/ThemeContext';
 import { MotionProvider, useReducedMotion } from '../src/context/MotionContext';
 import { useStackMotion } from '../src/hooks/useStackMotion';
+import { ReceptionModuleProvider } from '../src/receptionModule/ReceptionModuleProvider';
+import { ReceptionEmbeddedDataProvider } from '../src/receptionModule/IntegratedReceptionProvider';
+import { SupplierCatalogProvider } from '../src/supplierCatalog/SupplierCatalogProvider';
 
 void SplashScreen.preventAutoHideAsync().catch(() => {
   // La vista de arranque puede haberse cerrado durante una recarga en desarrollo.
@@ -26,6 +29,7 @@ function ThemedNavigator() {
   const reducedMotion = useReducedMotion();
   const [fontsLoaded, fontError] = useFonts({
     Poppins: require('../assets/fonts/Poppins-Regular.ttf'),
+    'Poppins-Regular': require('../assets/fonts/Poppins-Regular.ttf'),
     'Poppins-Medium': require('../assets/fonts/Poppins-Medium.ttf'),
     'Poppins-SemiBold': require('../assets/fonts/Poppins-SemiBold.ttf'),
     'Poppins-Bold': require('../assets/fonts/Poppins-Bold.ttf'),
@@ -77,7 +81,7 @@ export default function RootLayout() {
     <ThemeProvider>
       <MotionProvider>
         <AuthProvider>
-          <LicenseProvider><BusinessProvider><TutorialProvider><ThemedNavigator /></TutorialProvider></BusinessProvider></LicenseProvider>
+          <LicenseProvider><BusinessProvider><ReceptionModuleProvider><ReceptionEmbeddedDataProvider><SupplierCatalogProvider><TutorialProvider><ThemedNavigator /></TutorialProvider></SupplierCatalogProvider></ReceptionEmbeddedDataProvider></ReceptionModuleProvider></BusinessProvider></LicenseProvider>
         </AuthProvider>
       </MotionProvider>
     </ThemeProvider>

@@ -1,12 +1,13 @@
+import { useReceptionHost, useReceptionMoney, useReceptionStyles } from './ReceptionHost';
 import { useMemo, useState } from 'react';
 import { ActivityIndicator, Animated, FlatList, Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { catalogFilterSummary, filterCatalogProducts } from '../lib/catalogFilters';
 import type { CatalogExport, CatalogFilters } from '../lib/catalogFilters';
-import { calculatePpp } from '../lib/catalogTypes';
+import { calculateProductPpp } from '../lib/catalogTypes';
 import type { CatalogCategory, CatalogLot, CatalogProduct, CatalogSnapshot, CatalogSupplier } from '../lib/catalogTypes';
 import type { ReceptionUser } from '../lib/types';
-import { Card, formatAmount, formatQuantity, Heading, Muted, ProductPhotoBox, TechnicalSummary } from './catalogUi';
+import { Card, formatQuantity, Heading, Muted, ProductPhotoBox, TechnicalSummary } from './catalogUi';
 import type { RenderCatalogPhoto } from './catalogUi';
 import { CatalogExportDialog, CatalogFilterSheet } from './CatalogListDialogs';
 import { CatalogArtwork, CatalogDesignerDownloads } from './CatalogDesignActions';
@@ -22,6 +23,9 @@ function ProductCard({ item, category, admin, choosing, checked, scale, renderPh
   item: CatalogProduct; category: string; admin: boolean; choosing: boolean; checked: boolean; scale: number;
   renderPhoto: RenderCatalogPhoto; onPress(): void;
 }) {
+  const formatAmount = useReceptionMoney();
+  const { colors } = useReceptionHost();
+  const styles = useReceptionStyles(baseStyles);
   const motion = usePressMotion();
   return <Pressable accessibilityRole={choosing ? 'checkbox' : 'button'} accessibilityState={choosing ? { checked } : undefined}
     accessibilityLabel={[item.name, category, admin && item.salePrice != null ? formatAmount(item.salePrice) : '', item.artDone ? 'Arte hecho' : 'Arte pendiente'].filter(Boolean).join('. ')}
@@ -38,7 +42,7 @@ function ProductCard({ item, category, admin, choosing, checked, scale, renderPh
         </View>
       </View>
       {choosing ? <View importantForAccessibility="no" style={[styles.checkbox, checked && styles.checkboxOn]}>
-        {checked && <Icon name="checkmark" size={18} color={colors.surface} />}
+        {checked && <Icon name="checkmark" size={18} color={colors.onAccent} />}
       </View> : <Icon name="chevron-forward" size={18} color={colors.placeholder} />}
     </Animated.View>
   </Pressable>;
@@ -60,8 +64,11 @@ export function CatalogListScreen({ user, catalog, loading, syncing, online, pen
   onRefresh: () => void;
   onExport?: CatalogExport;
 }) {
+  const host = useReceptionHost();
+  const { colors } = useReceptionHost();
+  const styles = useReceptionStyles(baseStyles);
   const scale = factorFor(user.textSize);
-  const admin = user.role === 'admin';
+  const admin = user.role === 'admin' && host.allows('viewCosts');
   const [query, setQuery] = useState('');
   const [filters, setFilters] = useState<CatalogFilters>({});
   const [panel, setPanel] = useState<'filters' | 'export' | null>(null);
@@ -119,7 +126,7 @@ export function CatalogListScreen({ user, catalog, loading, syncing, online, pen
         ListHeaderComponent={(
           <View style={styles.listSection}>
             <Title title="Productos" scale={scale} onBack={onBack} />
-            {admin && onCreate && <Button label="Registrar producto" icon="add" onPress={onCreate} scale={scale} disabled={loading} />}
+            {admin && host.allows('writeCatalog') && onCreate && <Button label="Registrar producto" icon="add" onPress={onCreate} scale={scale} disabled={loading} />}
             <Field label="Buscar productos" icon="search-outline" placeholder="Nombre o categoría" value={query} onChangeText={setQuery} maxLength={120} scale={scale}
               trailing={query ? <IconButton icon="close" label="Limpiar búsqueda" onPress={() => setQuery('')} /> : undefined} />
             <View style={styles.listActions}>
@@ -194,10 +201,13 @@ export function CatalogDetailScreen({ user, product, category, lots, suppliers, 
   onSetArt?: (done: boolean) => Promise<void>;
   loadPhoto?: (productId: string, version: string) => Promise<string | null>;
 }) {
+  const formatAmount = useReceptionMoney();
+  const host = useReceptionHost();
+  const styles = useReceptionStyles(baseStyles);
   const scale = factorFor(user.textSize);
-  const admin = user.role === 'admin';
+  const admin = user.role === 'admin' && host.allows('viewCosts');
   const receivedLots = admin ? lots.filter(lot => lot.productId === product.id).sort((left, right) => right.receivedOn.localeCompare(left.receivedOn)) : [];
-  const ppp = admin ? calculatePpp(receivedLots) : null;
+  const ppp = admin ? calculateProductPpp(product, receivedLots) : null;
   const quantities = receivedLots.reduce((total, lot) => total + lot.quantity, 0);
   const supplierNames = new Map(suppliers.map(supplier => [supplier.id, supplier.name]));
 
@@ -211,23 +221,24 @@ export function CatalogDetailScreen({ user, product, category, lots, suppliers, 
         <>
           <View style={styles.pppCard}>
             <Text accessibilityRole="header" style={[styles.pppLabel, { fontSize: 16 * scale }]}>Costo promedio de compra (PPP)</Text>
-            <Text style={[styles.pppValue, { fontSize: 30 * scale }]}>{ppp === null ? 'Sin lotes recibidos' : formatAmount(ppp)}</Text>
+            <Text style={[styles.pppValue, { fontSize: 30 * scale }]}>{ppp === null ? receivedLots.length ? 'Sin PPP comparable' : 'Sin lotes recibidos' : formatAmount(ppp)}</Text>
+            {ppp === null && receivedLots.length > 0 && <Text style={[styles.pppLabel, { fontSize: 15 * scale }]}>Los lotes recibidos usan unidades diferentes de la unidad actual del producto.</Text>}
             {ppp !== null && <Text style={[styles.pppLabel, { fontSize: 15 * scale }]}>{formatQuantity(quantities)} {product.unit ?? 'Unidad'} recibidos · costo por {product.unit ?? 'Unidad'}</Text>}
           </View>
           {product.salePrice != null && <Card>
             <Muted scale={scale}>Precio de venta por {product.unit ?? 'Unidad'}</Muted>
             <Heading scale={scale}>{formatAmount(product.salePrice)}</Heading>
           </Card>}
-          {onEdit && <Button label="Editar producto" onPress={onEdit} tone="secondary" scale={scale} />}
+          {onEdit && host.allows('writeCatalog') && <Button label="Editar producto" onPress={onEdit} tone="secondary" scale={scale} />}
         </>
       )}
       <TechnicalSummary product={product} scale={scale} />
-      <CatalogArtwork artDone={product.artDone} admin={admin} scale={scale} onChange={onSetArt} />
+      <CatalogArtwork artDone={product.artDone} admin={admin} scale={scale} onChange={host.allows('markArt') ? onSetArt : undefined} />
       {!admin && <CatalogDesignerDownloads product={product} category={category?.name} scale={scale} loadPhoto={loadPhoto} />}
       {admin && (
         <Card>
           <Heading scale={scale}>Lotes recibidos</Heading>
-          {onAddLot && <Button label="Registrar lote" onPress={onAddLot} scale={scale} />}
+          {onAddLot && host.allows('writeCatalog') && <Button label="Registrar lote" onPress={onAddLot} scale={scale} />}
           {!receivedLots.length && <Muted scale={scale}>Todavía no se registraron lotes de este producto.</Muted>}
           {receivedLots.map(lot => (
             <View key={lot.id} style={styles.lot}>
@@ -242,7 +253,7 @@ export function CatalogDetailScreen({ user, product, category, lots, suppliers, 
   );
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: colors.background },
   list: { paddingHorizontal: 20, paddingTop: 16, paddingBottom: 24, gap: 12 },
   listSection: { width: '100%', maxWidth: layout.contentWidth, alignSelf: 'center', gap: 16 },

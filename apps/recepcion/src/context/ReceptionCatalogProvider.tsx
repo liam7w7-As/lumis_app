@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { receptionCatalogApi, RECEPTION_API_URL } from '../lib/api';
 import { localCatalogDay } from '../lib/catalogDate';
 import { createCatalogId } from '../lib/catalogId';
@@ -11,6 +11,14 @@ import type { ReceptionUser } from '../lib/types';
 import { useReceptionSession } from './ReceptionSessionProvider';
 
 type CatalogEngine = ReturnType<typeof createCatalogSync>;
+
+export interface ReceptionCatalogRuntime {
+  scope: string;
+  transport: ReturnType<typeof receptionCatalogApi>;
+  writable: boolean;
+  canEnqueue(operation: CatalogOperation): boolean;
+  shouldRevokeAccess(failure: unknown): boolean;
+}
 
 interface CatalogContextValue extends CatalogSyncSnapshot {
   preview: CatalogPdfDocument | null;
@@ -27,11 +35,12 @@ const initial: CatalogSyncSnapshot = {
   ready: false, pendingCount: 0, syncing: false, lastSyncAt: null, error: null,
 };
 
-function ScopedCatalogProvider({ children, token, scope, role }: {
-  children: ReactNode;
+function ScopedCatalogController({ token, scope, role, runtime, changed }: {
   token: string;
   scope: string;
   role: ReceptionUser['role'];
+  runtime?: ReceptionCatalogRuntime;
+  changed(scope: string, value: CatalogContextValue): void;
 }) {
   const { online, refresh: refreshSession, snapshot: session } = useReceptionSession();
   const [snapshot, setSnapshot] = useState(initial);
@@ -39,6 +48,12 @@ function ScopedCatalogProvider({ children, token, scope, role }: {
   const [openAttempt, setOpenAttempt] = useState(0);
   const engine = useRef<CatalogEngine | null>(null);
   const connected = useRef(online);
+  const policy = useRef(runtime);
+  useLayoutEffect(() => { policy.current = runtime; }, [runtime]);
+  const transport = runtime?.transport;
+  const revokePolicy = runtime?.shouldRevokeAccess;
+
+  useLayoutEffect(() => { engine.current?.setWritable(runtime?.writable ?? true); }, [runtime?.writable]);
 
   useEffect(() => {
     connected.current = online;
@@ -52,10 +67,13 @@ function ScopedCatalogProvider({ children, token, scope, role }: {
         const store = await openCatalogStore();
         if (!active) return;
         const sync = createCatalogSync({
-          scope, store, ...receptionCatalogApi(token, role), changed: setSnapshot,
+          scope, store, ...(transport ?? receptionCatalogApi(token, role)),
+          changed: next => { if (active) setSnapshot(next); },
           accessChanged: () => { void refreshSession(); },
+          ...(revokePolicy ? { shouldRevokeAccess: revokePolicy } : {}),
         });
         engine.current = sync;
+        sync.setWritable(policy.current?.writable ?? true);
         await sync.initialize();
         if (active) sync.setOnline(connected.current);
       } catch {
@@ -70,7 +88,10 @@ function ScopedCatalogProvider({ children, token, scope, role }: {
       engine.current?.stop();
       engine.current = null;
     };
-  }, [openAttempt, refreshSession, role, scope, token]);
+  }, [openAttempt, refreshSession, role, transport, revokePolicy, scope, token]);
+
+  // Integrated profiles are refreshed by Lumis even while this module is closed.
+  useEffect(() => { if (runtime && online) void engine.current?.refresh(); }, [runtime, online]);
 
   const profileSyncedAt = session?.lastSyncAt;
   useEffect(() => {
@@ -82,6 +103,9 @@ function ScopedCatalogProvider({ children, token, scope, role }: {
     else setOpenAttempt(value => value + 1);
   }, []);
   const enqueue = useCallback(async (operation: CatalogOperation) => {
+    if (policy.current && !policy.current.canEnqueue(operation)) {
+      throw new Error('Tu acceso actual es de consulta. No se guardó ningún cambio.');
+    }
     if (role !== 'admin' && (operation.kind !== 'set-art' || operation.done !== true)) {
       throw new Error('Solo el administrador puede modificar esos datos del catálogo.');
     }
@@ -98,19 +122,30 @@ function ScopedCatalogProvider({ children, token, scope, role }: {
     await enqueue({ id: createCatalogId(), kind: 'save-unit', name: cleanCatalogUnit(name) });
   }, [enqueue]);
 
-  return <CatalogContext.Provider value={{ ...snapshot, preview, setPreview, refresh, enqueue, addUnit, loadPhoto }}>
-    {children}
-  </CatalogContext.Provider>;
+  const value = useMemo(() => ({ ...snapshot, preview, setPreview, refresh, enqueue, addUnit, loadPhoto }),
+    [snapshot, preview, refresh, enqueue, addUnit, loadPhoto]);
+  useEffect(() => { changed(scope, value); }, [changed, scope, value]);
+  return null;
 }
 
-export function ReceptionCatalogProvider({ children }: { children: ReactNode }) {
+const waiting: CatalogContextValue = {
+  ...initial, preview: null, setPreview: () => {}, refresh: async () => {}, loadPhoto: async () => null,
+  enqueue: async () => { throw new Error('Espera a que se abra el catálogo de Recepción.'); },
+  addUnit: async () => { throw new Error('Espera a que se abra el catálogo de Recepción.'); },
+};
+
+export function ReceptionCatalogProvider({ children, runtime }: { children: ReactNode; runtime?: ReceptionCatalogRuntime }) {
   const { snapshot, token } = useReceptionSession();
-  if (!snapshot || !token) return children;
-  const { id, businessId, role } = snapshot.user;
-  const scope = JSON.stringify([RECEPTION_API_URL, businessId, id, role]);
-  return <ScopedCatalogProvider key={scope} token={token} scope={scope} role={role}>
+  const identity = snapshot?.user;
+  const scope = identity && token ? runtime?.scope ?? JSON.stringify([RECEPTION_API_URL, identity.businessId, identity.id, identity.role]) : '';
+  const [current, setCurrent] = useState<{ scope: string; value: CatalogContextValue } | null>(null);
+  const changed = useCallback((key: string, value: CatalogContextValue) => { setCurrent({ scope: key, value }); }, []);
+  // Keep the navigator in one stable place while identities/permissions change.
+  return <CatalogContext.Provider value={scope && current?.scope === scope ? current.value : waiting}>
     {children}
-  </ScopedCatalogProvider>;
+    {scope && token && identity && <ScopedCatalogController key={scope + token} token={token} scope={scope}
+      role={identity.role} runtime={runtime} changed={changed} />}
+  </CatalogContext.Provider>;
 }
 
 export function useReceptionCatalog() {

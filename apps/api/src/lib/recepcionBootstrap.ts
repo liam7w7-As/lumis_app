@@ -19,7 +19,7 @@ export async function bootstrapRecepcionAdmin(environment: NodeJS.ProcessEnv = p
     locked = lock[0]?.acquired === 1;
     if (!locked) throw new Error('No se pudo bloquear la configuración inicial de Recepción.');
 
-    const [existing] = await connection.query<RowDataPacket[]>('SELECT id FROM recepcion_users LIMIT 1');
+    const [existing] = await connection.query<RowDataPacket[]>('SELECT id FROM recepcion_users WHERE lumis_user_id IS NULL LIMIT 1');
     if (existing.length) return false;
 
     const account = recepcionAccountSchema.safeParse({

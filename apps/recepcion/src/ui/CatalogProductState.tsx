@@ -1,11 +1,13 @@
 import { ActivityIndicator } from 'react-native';
-import { colors, Notice, Page, Title } from './ReceptionScreens';
+import { Notice, Page, Title } from './ReceptionScreens';
+import { useReceptionHost } from './ReceptionHost';
 
 export function CatalogProductState({ loading, error, onBack }: {
   loading: boolean;
   error: string | null;
   onBack(): void;
 }) {
+  const { colors } = useReceptionHost();
   return <Page>
     <Title title="Producto" onBack={onBack} />
     {loading ? <ActivityIndicator color={colors.accent} accessibilityLabel="Cargando producto" /> :

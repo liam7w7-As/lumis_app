@@ -1,3 +1,4 @@
+import { useReceptionHost, useReceptionStyles } from './ReceptionHost';
 import { useEffect, useState } from 'react';
 import { Image, StyleSheet, Text, View } from 'react-native';
 import { useReceptionCatalog } from '../context/ReceptionCatalogProvider';
@@ -8,6 +9,8 @@ import { fonts } from './designTokens';
 import { Icon } from './LumisPresentation';
 
 function CatalogPhoto({ product, variant }: { product: CatalogProduct; variant: 'thumbnail' | 'detail' }) {
+  const { colors } = useReceptionHost();
+  const styles = useReceptionStyles(baseStyles);
   const { loadPhoto, lastSyncAt } = useReceptionCatalog();
   const { online } = useReceptionSession();
   const [uri, setUri] = useState<string>();
@@ -38,7 +41,7 @@ export function renderCatalogPhoto(product: CatalogProduct, variant: 'thumbnail'
   return <CatalogPhoto key={`${product.id}:${product.photoVersion}`} product={product} variant={variant} />;
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   photo: { width: '100%', height: '100%' },
   placeholder: {
     width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center', backgroundColor: colors.tint,

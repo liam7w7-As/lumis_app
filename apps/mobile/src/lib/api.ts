@@ -333,6 +333,7 @@ interface RequestOptions {
   token?: string;
   timeoutMs?: number;
   headers?: Record<string, string>;
+  signal?: AbortSignal;
 }
 
 export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
@@ -357,6 +358,9 @@ export async function requestOnline<T>(path: string, options: RequestOptions = {
   const body = options.body && typeof options.body === 'object' ? options.body as Record<string,unknown> : {};
   const resolvedPath = backendPath(path);
   const controller = new AbortController();
+  const abort = () => controller.abort();
+  options.signal?.addEventListener('abort', abort);
+  if (options.signal?.aborted) controller.abort();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 30000);
   try {
     const res = await fetch(API_URL + resolvedPath, {
@@ -385,7 +389,7 @@ export async function requestOnline<T>(path: string, options: RequestOptions = {
     if (err instanceof ApiError) throw err;
     throw new ApiError(0, controller.signal.aborted ? 'La solicitud tardó demasiado. Comprueba tu conexión y vuelve a intentarlo.'
       : 'No se pudo conectar con el servidor. Comprueba tu conexión e inténtalo de nuevo.', controller.signal.aborted ? 'TIMEOUT' : 'NETWORK_ERROR');
-  } finally { clearTimeout(timer); }
+  } finally { clearTimeout(timer); options.signal?.removeEventListener('abort', abort); }
 }
 
 function newRequestId(): string { return 'lumis-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) + '-' + Math.random().toString(36).slice(2); }
@@ -540,9 +544,9 @@ export const api = {
     input: { name: string; phone?: string | null; email?: string | null },
     token: string,
   ) => request<{ client: Client }>('/api/clients', { method: 'POST', body: input, token }),
-  products: (token: string, search?: string, page?: number) =>
+  products: (token: string, search?: string | ListOptions, page?: number) =>
     request<{ products: Product[]; meta?: PageMeta }>(
-      collectionPath('/api/products', { search, ...(IS_NOVALED ? { page } : {}) }),
+      collectionPath('/api/products', typeof search === 'object' ? search : { search, ...(IS_NOVALED ? { page } : {}) }),
       { token },
     ),
   createProduct: (

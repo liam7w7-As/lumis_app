@@ -1,3 +1,4 @@
+import { useReceptionStyles } from './ReceptionHost';
 import { useState } from 'react';
 import { Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
 import {
@@ -29,6 +30,7 @@ export interface CatalogDateFieldProps {
 }
 
 export function CatalogDateField({ label, value, onChange, scale, disabled, error, optionalClear = false }: CatalogDateFieldProps) {
+  const styles = useReceptionStyles(baseStyles);
   const [open, setOpen] = useState(false);
   const display = catalogDayToDisplay(value);
 
@@ -68,6 +70,7 @@ function CatalogDatePicker({ label, value, scale, optionalClear, onSelect, onClo
   onSelect: (iso: string) => void;
   onClose: () => void;
 }) {
+  const styles = useReceptionStyles(baseStyles);
   const today = localCatalogDay();
   const initial = parseCatalogDay(value) ?? parseCatalogDay(today)!;
   const [selected, setSelected] = useState(() => parseCatalogDay(value) ? value : today);
@@ -170,13 +173,14 @@ function CatalogDatePicker({ label, value, scale, optionalClear, onSelect, onClo
 }
 
 function PickerChoice({ label, selected, scale, onPress }: { label: string; selected: boolean; scale: number; onPress: () => void }) {
+  const styles = useReceptionStyles(baseStyles);
   return <Pressable accessibilityRole="button" accessibilityState={{ selected }} onPress={onPress}
     style={({ pressed }) => [styles.pickerChoice, selected && styles.choiceSelected, pressed && styles.pressed]}>
     <Text style={[styles.choiceText, { fontSize: 16 * scale }]}>{label}</Text>
   </Pressable>;
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   flex: { flex: 1 },
   fieldGroup: { gap: 7 },
   label: { color: colors.text, fontFamily: fonts.medium },

@@ -6,6 +6,7 @@ import { buildCatalogTechnicalSheet, catalogFileStem } from '../lib/catalogTechn
 import type { CatalogProduct } from '../lib/catalogTypes';
 import { Card, CatalogDialog, Heading, Muted } from './catalogUi';
 import { Button, describeError, Notice } from './ReceptionScreens';
+import { useReceptionHost } from './ReceptionHost';
 
 export function CatalogArtwork({ artDone, admin, scale, onChange }: {
   artDone: boolean;
@@ -13,6 +14,8 @@ export function CatalogArtwork({ artDone, admin, scale, onChange }: {
   scale: number;
   onChange?: (done: boolean) => Promise<void>;
 }) {
+  const host = useReceptionHost();
+  const canChange = host.allows('markArt');
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -20,7 +23,7 @@ export function CatalogArtwork({ artDone, admin, scale, onChange }: {
   const action = admin ? 'Volver a arte pendiente' : 'Marcar arte como hecho';
 
   async function change() {
-    if (!onChange || sending.current) return;
+    if (!onChange || sending.current || !canChange) return;
     sending.current = true;
     setBusy(true);
     setError(null);
@@ -38,9 +41,9 @@ export function CatalogArtwork({ artDone, admin, scale, onChange }: {
 
   return <Card>
     <Heading scale={scale}>{artDone ? 'Arte hecho' : 'Arte pendiente'}</Heading>
-    {onChange && artDone === admin && <Button label={action} onPress={() => setConfirm(true)} scale={scale} tone="secondary" />}
+    {canChange && onChange && artDone === admin && <Button label={action} onPress={() => setConfirm(true)} scale={scale} tone="secondary" />}
     {error && <Notice message={error} scale={scale} />}
-    {confirm && <CatalogDialog title={admin ? '¿Volver a arte pendiente?' : '¿El arte ya está listo?'} scale={scale}
+    {canChange && confirm && <CatalogDialog title={admin ? '¿Volver a arte pendiente?' : '¿El arte ya está listo?'} scale={scale}
       onClose={() => { if (!sending.current) setConfirm(false); }}>
       <Muted scale={scale}>El equipo verá el nuevo estado del producto al sincronizar.</Muted>
       <Button label={action} onPress={() => void change()} busy={busy} scale={scale} />

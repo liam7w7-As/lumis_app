@@ -204,10 +204,10 @@ function ScopedVoice({ scope, children }: { scope: string; children: ReactNode }
     message, setEnabled, dictate, read, cancel, dismissMessage: () => setMessage(null) }}>{children}</VoiceContext.Provider>;
 }
 
-export function ReceptionVoiceProvider({ children }: { children: ReactNode }) {
+export function ReceptionVoiceProvider({ children, scope: identityScope }: { children: ReactNode; scope?: string }) {
   const { snapshot } = useReceptionSession();
   const user = snapshot?.user;
-  const scope = JSON.stringify([RECEPTION_API_URL, user?.businessId ?? 0, user?.id ?? 0]);
+  const scope = identityScope ?? JSON.stringify([RECEPTION_API_URL, user?.businessId ?? 0, user?.id ?? 0]);
   return <ScopedVoice key={scope} scope={scope}>{children}</ScopedVoice>;
 }
 

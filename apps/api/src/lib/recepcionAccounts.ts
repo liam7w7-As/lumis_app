@@ -56,7 +56,7 @@ const toUser = (row: UserRow): RecepcionUser => ({
 
 export async function getRecepcionUser(userId: number, businessId: number) {
   const [rows] = await pool.query<UserRow[]>(
-    userQuery + 'WHERE u.id = ? AND u.business_id = ? AND u.enabled = 1', [userId, businessId],
+    userQuery + 'WHERE u.id = ? AND u.business_id = ? AND u.enabled = 1 AND u.lumis_user_id IS NULL', [userId, businessId],
   );
   return rows[0] ? toUser(rows[0]) : null;
 }
@@ -65,14 +65,14 @@ export async function getRecepcionLogin(username: string) {
   const [rows] = await pool.query<LoginRow[]>(`
     SELECT u.id, u.business_id, b.nombre AS business_name, u.username, u.name, u.role, u.text_size, u.password_hash
     FROM recepcion_users u JOIN business b ON b.id = u.business_id
-    WHERE u.username = ? AND u.enabled = 1
+    WHERE u.username = ? AND u.enabled = 1 AND u.lumis_user_id IS NULL
   `, [username]);
   return rows[0] ? { user: toUser(rows[0]), passwordHash: rows[0].password_hash } : null;
 }
 
 export async function listRecepcionUsers(businessId: number) {
   const [rows] = await pool.query<UserRow[]>(
-    userQuery + 'WHERE u.business_id = ? AND u.enabled = 1 ORDER BY u.name, u.id', [businessId],
+    userQuery + 'WHERE u.business_id = ? AND u.enabled = 1 AND u.lumis_user_id IS NULL ORDER BY u.name, u.id', [businessId],
   );
   return rows.map(toUser);
 }

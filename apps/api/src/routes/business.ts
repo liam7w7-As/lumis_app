@@ -5,6 +5,7 @@ import path from 'node:path';
 import { saveUpload } from '../lib/uploadStorage';
 import { z } from 'zod';
 import { config } from '../config';
+import { BUSINESS_COLUMNS, publicBusiness } from '../lib/businessProfile';
 import { pool } from '../db/pool';
 import { decodeImage } from '../lib/imageUpload';
 import { notFound } from '../middlewares/errorHandler';
@@ -31,10 +32,7 @@ const businessSchema = z.object({
   mostrar_website: z.boolean().optional(),
   mostrar_direccion: z.boolean().optional(),
 });
-const PREFERENCES = ['pdf_mostrar_marca', 'pdf_mostrar_procedencia', 'mostrar_facebook', 'mostrar_instagram', 'mostrar_tiktok', 'mostrar_linkedin', 'mostrar_website', 'mostrar_direccion'] as const;
-const COLUMNS = 'id, nombre, color_primario, moneda, logo_url, sello_url, terminos_default, redes_sociales, website, direccion, ciudad, nit, email, telefono, ' + PREFERENCES.join(', ');
-const publicBusiness = (row: RowDataPacket) => ({ ...row,
-  ...Object.fromEntries(PREFERENCES.map(key => [key, !!row[key]])) });
+const COLUMNS = BUSINESS_COLUMNS;
 export const businessRouter = Router();
 businessRouter.use(requireAuth);
 businessRouter.get('/', async (req: AuthRequest, res, next) => {

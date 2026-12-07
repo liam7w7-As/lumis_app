@@ -1,3 +1,4 @@
+import { useReceptionHost, useReceptionStyles } from './ReceptionHost';
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -10,6 +11,8 @@ import { fonts } from './designTokens';
 const viewerError = 'No se pudo mostrar el PDF. Puedes reintentar o descargar el archivo.';
 
 function PdfCanvas({ document, onRetry, scale }: { document: CatalogPdfDocument; onRetry(): void; scale: number }) {
+  const { colors } = useReceptionHost();
+  const styles = useReceptionStyles(baseStyles);
   const web = useRef<WebView>(null);
   const [source, setSource] = useState<{ html: string }>();
   const [rendered, setRendered] = useState(false);
@@ -65,6 +68,7 @@ export function CatalogPdfPreview({ document, onBack, scale = 1, onDownload = sh
   scale?: number;
   onDownload?(document: CatalogPdfDocument): Promise<boolean>;
 }) {
+  const styles = useReceptionStyles(baseStyles);
   const [attempt, setAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{ error: boolean; text: string }>();
@@ -96,7 +100,7 @@ export function CatalogPdfPreview({ document, onBack, scale = 1, onDownload = sh
   </SafeAreaView>;
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
   viewer: { flex: 1 },
   loading: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, justifyContent: 'center', alignItems: 'center', gap: 12, backgroundColor: colors.background },

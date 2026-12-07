@@ -9,6 +9,7 @@ export async function extractImageJson(image: VisionImage, options: {
   instructions: string;
   prompt: string;
   unreadable(): Error;
+  maxOutputTokens?: number;
 }): Promise<unknown> {
   if (!scannerAvailable()) throw new ApiError(503, 'El escaneo aún no está configurado. Contacta con soporte.', 'SCANNER_UNAVAILABLE');
   const model = process.env.OPENAI_SCAN_MODEL?.trim() || 'gpt-6-luna';
@@ -18,7 +19,7 @@ export async function extractImageJson(image: VisionImage, options: {
       method: 'POST', signal: AbortSignal.timeout(65000),
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + process.env.OPENAI_API_KEY!.trim() },
       body: JSON.stringify({
-        model, store: false, max_output_tokens: 8000,
+        model, store: false, max_output_tokens: options.maxOutputTokens ?? 8000,
         ...(/^gpt-6-luna(?:-|$)/.test(model) ? { reasoning: { effort: 'none' } } : {}),
         instructions: options.instructions,
         input: [{ role: 'user', content: [

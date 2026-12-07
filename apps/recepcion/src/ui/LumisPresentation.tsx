@@ -1,3 +1,4 @@
+import { useReceptionHost, useReceptionStyles } from './ReceptionHost';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect } from 'react';
 import { Animated, Image, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, useAnimatedValue, View } from 'react-native';
@@ -12,13 +13,16 @@ import { KeyboardFormScroll } from './KeyboardFormScroll';
 export type IconName = keyof typeof Ionicons.glyphMap;
 export { usePressMotion, useReducedMotion };
 
-export function Icon({ name, size = 22, color = colors.accent }: { name: IconName; size?: number; color?: string }) {
-  return <Ionicons name={name} size={size} color={color} accessible={false} importantForAccessibility="no" />;
+export function Icon({ name, size = 22, color }: { name: IconName; size?: number; color?: string }) {
+  const { colors } = useReceptionHost();
+  return <Ionicons name={name} size={size} color={color ?? colors.accent} accessible={false} importantForAccessibility="no" />;
 }
 
 export function IconButton({ icon, label, onPress, disabled, selected = false }: {
   icon: IconName; label: string; onPress(): void; disabled?: boolean; selected?: boolean;
 }) {
+  const { colors } = useReceptionHost();
+  const styles = useReceptionStyles(baseStyles);
   const motion = usePressMotion(disabled);
   return <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled}
     accessibilityState={{ disabled, selected }} onPress={onPress} onPressIn={motion.onPressIn} onPressOut={motion.onPressOut} hitSlop={4}>
@@ -29,8 +33,13 @@ export function IconButton({ icon, label, onPress, disabled, selected = false }:
 }
 
 export function BrandMark({ large = false }: { large?: boolean }) {
+  const host = useReceptionHost();
+  const styles = useReceptionStyles(baseStyles);
   return <View style={[styles.brand, large && styles.brandLarge]}>
-    <Image source={require('../../assets/lumis-logo.png')} resizeMode="contain" accessibilityLabel="Lumis" style={large ? styles.logoLarge : styles.logo} />
+    {host.integrated && !host.logoUri
+      ? <Text accessibilityRole="header" numberOfLines={2} style={[styles.companyName, { color: host.colors.text }]}>{host.businessName || 'Lumis'}</Text>
+      : <Image source={host.logoUri ? { uri: host.logoUri } : require('../../assets/lumis-logo.png')} resizeMode="contain"
+        accessibilityLabel={host.businessName || 'Lumis'} style={large ? styles.logoLarge : styles.logo} />}
     <View style={styles.brandTag}><Text style={styles.brandTagText}>RECEPCIÓN</Text></View>
   </View>;
 }
@@ -54,6 +63,7 @@ export function LumisDialog({ title, icon = 'options-outline', onClose, children
   title: string; icon?: IconName; onClose(): void; children: ReactNode; footer?: ReactNode;
   scale?: number; sheet?: boolean; closeDisabled?: boolean;
 }) {
+  const styles = useReceptionStyles(baseStyles);
   const reduced = useReducedMotion();
   const progress = useAnimatedValue(1);
   const animate = useCallback(() => {
@@ -89,13 +99,14 @@ export function LumisDialog({ title, icon = 'options-outline', onClose, children
   </Modal>;
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   iconButton: { minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 22, backgroundColor: colors.background },
   iconSelected: { backgroundColor: colors.tint },
   brand: { alignItems: 'flex-start', gap: 7 },
   brandLarge: { alignItems: 'center', gap: 12 },
   logo: { width: 116, height: 35 },
   logoLarge: { width: 190, height: 58 },
+  companyName: { maxWidth: 220, fontSize: 22, fontFamily: fonts.bold },
   brandTag: { borderRadius: 6, paddingHorizontal: 8, paddingVertical: 3, backgroundColor: colors.tint },
   brandTagText: { color: colors.accent, fontFamily: fonts.semibold, fontSize: 10, letterSpacing: 1.1 },
   modalSafe: { flex: 1, backgroundColor: '#080b1d99' },

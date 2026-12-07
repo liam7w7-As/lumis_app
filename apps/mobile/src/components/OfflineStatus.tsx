@@ -1,9 +1,14 @@
-import { useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ActivityIndicator, Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../theme/ThemeContext';
 import { useAuth } from '../context/AuthContext';
+import { router } from 'expo-router';
+import { useReceptionCatalog } from '../../../recepcion/src/context/ReceptionCatalogProvider';
+import { useReceptionModule } from '../receptionModule/ReceptionModuleProvider';
+import { useSupplierCatalog } from '../supplierCatalog/SupplierCatalogProvider';
+import { combineSyncStatus, retrySyncModules, type ModuleSyncStatus } from '../offline/moduleStatus';
 import { feedback } from '../lib/feedback';
 import { IS_NOVALED } from '../lib/backend';
 import { parseClientEmail } from '../lib/clientEmail';
@@ -34,20 +39,39 @@ function reviewConflict(id: string) {
 }
 
 export function OfflineStatus() {
-  const status = useSyncExternalStore(subscribeOffline, offlineSnapshot, offlineSnapshot);
-  const { user } = useAuth();
+  const commercial = useSyncExternalStore(subscribeOffline, offlineSnapshot, offlineSnapshot);
+  const { user, token } = useAuth();
+  const receptionModule = useReceptionModule();
+  const reception = useReceptionCatalog();
+  const supplier = useSupplierCatalog();
+  const modules: ModuleSyncStatus[] = [
+    { key: 'reception', label: 'Recepción', enabled: !IS_NOVALED && !!receptionModule.session,
+      pendingCount: reception.pendingCount, syncing: reception.syncing, error: reception.error, lastSyncAt: reception.lastSyncAt },
+    { key: 'catalog', label: 'Mi catálogo', enabled: !IS_NOVALED,
+      pendingCount: supplier.pendingCount, syncing: supplier.syncing, error: supplier.error, lastSyncAt: supplier.lastSyncAt },
+  ];
+  const status = combineSyncStatus(commercial, modules);
   if (!user || (status.online && !status.pending && !status.preparing && !status.message)) return null;
-  return <SyncNotice key={`${user.businessId}:${user.id}`} status={status} />;
+  const retry = () => retrySyncModules([
+    retryOffline,
+    ...(!IS_NOVALED ? [supplier.refresh] : []),
+    ...(!IS_NOVALED && receptionModule.session ? [async () => { await receptionModule.refresh(); await reception.refresh(); }] : []),
+  ]);
+  return <SyncNotice key={`${user.businessId}:${user.id}:${user.role}:${token}`} status={status} commercial={commercial} modules={modules} onRetry={retry} />;
 }
 
-function SyncNotice({ status }: { status: Status }) {
+function SyncNotice({ status, commercial, modules, onRetry }: { status: Status; commercial: Status; modules: readonly ModuleSyncStatus[]; onRetry(): Promise<void> }) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const [open, setOpen] = useState(false);
   const [correction, setCorrection] = useState<{ id: string; name: string; email: string } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const [validation, setValidation] = useState<string | null>(null);
   const savingRef = useRef(false);
+  const retryingRef = useRef(false);
+  const alive = useRef(true);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const operations = open ? offlineOperations() : [];
   const needsEmail = !IS_NOVALED && operations.some(canRepairClientEmail);
   const animating = status.online && status.syncing && !status.errors;
@@ -78,17 +102,21 @@ function SyncNotice({ status }: { status: Status }) {
     Keyboard.dismiss();
     try {
       await repairOfflineClientEmail(correction.id, email.value ?? '');
-      setCorrection(null);
+      if (alive.current) setCorrection(null);
     } catch (error) {
-      setValidation(error instanceof Error ? error.message : 'No se pudo corregir el correo.');
+      if (alive.current) setValidation(error instanceof Error ? error.message : 'No se pudo corregir el correo.');
     } finally {
       savingRef.current = false;
-      setSaving(false);
+      if (alive.current) setSaving(false);
     }
   };
 
-  const retry = () => {
-    void retryOffline().catch(error => feedback.error('No se pudo sincronizar', error instanceof Error ? error.message : 'Inténtalo nuevamente.'));
+  const retry = async () => {
+    if (retryingRef.current) return;
+    retryingRef.current = true; setRetrying(true);
+    try { await onRetry(); }
+    catch (error) { if (alive.current) feedback.error('No se pudo sincronizar', error instanceof Error ? error.message : 'Inténtalo nuevamente.'); }
+    finally { retryingRef.current = false; if (alive.current) setRetrying(false); }
   };
 
   return <>
@@ -103,7 +131,7 @@ function SyncNotice({ status }: { status: Status }) {
 
     <FormModal visible={open} title={correction ? 'Corregir correo' : 'Sincronización'} icon={correction ? 'mail-outline' : 'cloud-outline'}
       onClose={close} footer={correction ? <PrimaryButton title="Guardar corrección" onPress={() => void saveCorrection()} loading={saving} />
-        : !needsEmail && <PrimaryButton title="Sincronizar ahora" onPress={retry} loading={animating} />}>
+        : <PrimaryButton title="Sincronizar ahora" onPress={() => { void retry(); }} loading={retrying || animating} />}>
       {correction ? <>
         <Text style={[styles.heading, { color: colors.text }]}>{correction.name}</Text>
         <Text style={[styles.text, { color: colors.muted }]}>Corrige el correo o déjalo vacío para registrar al cliente sin correo.</Text>
@@ -112,10 +140,10 @@ function SyncNotice({ status }: { status: Status }) {
         {!!validation && <Text accessibilityLiveRegion="polite" style={[styles.text, { color: colors.error }]}>{validation}</Text>}
       </> : <>
         <Text style={[styles.heading, { color: colors.text }]}>{title}</Text>
-        <Text style={[styles.text, { color: colors.muted }]}>{status.readyAt ? `Última descarga · ${new Date(status.readyAt).toLocaleString()}`
+        <Text style={[styles.text, { color: colors.muted }]}>{commercial.readyAt ? `Cotizaciones y ventas · ${new Date(commercial.readyAt).toLocaleString()}`
           : 'Mantén la app abierta y conectada hasta completar la primera descarga.'}</Text>
         {needsEmail ? <Text style={[styles.text, { color: colors.error }]}>Corrige el correo del cliente para que continúe la sincronización.</Text>
-          : !!status.message && <Text style={[styles.text, { color: colors.error }]}>{status.message}</Text>}
+          : !!commercial.message && <Text style={[styles.text, { color: colors.error }]}>{commercial.message}</Text>}
         <Text style={[styles.text, { color: colors.text }]}>{pendingLabel} de sincronizar.</Text>
         {operations.map(op => <View key={op.id} style={[styles.row, { borderBottomColor: colors.border }]}>
           <Text style={[styles.text, { color: colors.text }]}>{operationLabel(op)}</Text>
@@ -125,6 +153,14 @@ function SyncNotice({ status }: { status: Status }) {
           {op.code === 'OFFLINE_DOCUMENT_CONFLICT' && <Pressable accessibilityRole="button" onPress={() => reviewConflict(op.id)}>
             <Text style={[styles.link, { color: colors.primary }]}>Revisar conflicto</Text>
           </Pressable>}
+        </View>)}
+        {modules.filter(module => module.enabled && (module.pendingCount || module.syncing || module.error)).map(module => <View key={module.key} style={[styles.row, { borderBottomColor: colors.border }]}>
+          <Text style={[styles.text, { color: colors.text }]}>{module.label} · {module.pendingCount} {module.pendingCount === 1 ? 'cambio pendiente' : 'cambios pendientes'}</Text>
+          {!!module.error && <Text style={[styles.text, { color: colors.error }]}>{module.error}</Text>}
+          {module.lastSyncAt !== null && <Text style={[styles.text, { color: colors.muted }]}>Última sincronización · {new Date(module.lastSyncAt).toLocaleString()}</Text>}
+          <Pressable accessibilityRole="button" onPress={() => { close(); router.push(module.key === 'reception' ? '/recepcion' : '/mi-catalogo'); }}>
+            <Text style={[styles.link, { color: colors.primary }]}>Abrir {module.label}</Text>
+          </Pressable>
         </View>)}
       </>}
     </FormModal>

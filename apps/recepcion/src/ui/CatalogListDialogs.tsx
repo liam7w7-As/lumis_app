@@ -1,3 +1,4 @@
+import { useReceptionHost, useReceptionStyles } from './ReceptionHost';
 import { useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
@@ -19,6 +20,7 @@ function ChoiceRow({ title, selected, onPress, scale, disabled }: {
   scale: number;
   disabled?: boolean;
 }) {
+  const styles = useReceptionStyles(baseStyles);
   return <Pressable accessibilityRole="radio" accessibilityState={{ checked: selected, disabled }}
     onPress={onPress} disabled={disabled} style={({ pressed }) => [styles.option, selected && styles.optionSelected, pressed && styles.pressed]}>
     <View importantForAccessibility="no" style={[styles.indicator, selected && styles.indicatorSelected]}>
@@ -36,6 +38,7 @@ function FilterChoice({ title, empty, choices, value, scale, onChange }: {
   scale: number;
   onChange: (id?: string) => void;
 }) {
+  const styles = useReceptionStyles(baseStyles);
   const [expanded, setExpanded] = useState(false);
   const [query, setQuery] = useState('');
   const selectedLabel = choices.find(choice => choice.id === value)?.name ?? empty;
@@ -94,6 +97,8 @@ export function CatalogFilterSheet({ catalog, filters, admin, scale, onApply, on
   onApply: (filters: CatalogFilters) => void;
   onClose: () => void;
 }) {
+  const { currency } = useReceptionHost();
+  const styles = useReceptionStyles(baseStyles);
   const [draft, setDraft] = useState(() => filterDraft(filters));
   const [error, setError] = useState<string>();
 
@@ -133,9 +138,9 @@ export function CatalogFilterSheet({ catalog, filters, admin, scale, onApply, on
       <View style={styles.group}>
         <Heading scale={scale}>Precio de venta</Heading>
         <View style={styles.fields}>
-          <View style={[styles.field, scale > 1.12 && styles.fieldWide]}><Field label="Mínimo (Bs.)" keyboardType="decimal-pad" value={draft.minPrice}
+          <View style={[styles.field, scale > 1.12 && styles.fieldWide]}><Field label={`Mínimo (${currency})`} keyboardType="decimal-pad" value={draft.minPrice}
             maxLength={13} scale={scale} onChangeText={minPrice => setDraft(current => ({ ...current, minPrice }))} /></View>
-          <View style={[styles.field, scale > 1.12 && styles.fieldWide]}><Field label="Máximo (Bs.)" keyboardType="decimal-pad" value={draft.maxPrice}
+          <View style={[styles.field, scale > 1.12 && styles.fieldWide]}><Field label={`Máximo (${currency})`} keyboardType="decimal-pad" value={draft.maxPrice}
             maxLength={13} scale={scale} onChangeText={maxPrice => setDraft(current => ({ ...current, maxPrice }))} /></View>
         </View>
       </View>
@@ -158,6 +163,7 @@ export function CatalogExportDialog({ visibleProducts, selectedProducts, summary
   onClose: () => void;
   scale: number;
 }) {
+  const styles = useReceptionStyles(baseStyles);
   const [scope, setScope] = useState<'selected' | 'visible'>(() => selectedProducts.length ? 'selected' : 'visible');
   const [prices, setPrices] = useState<CatalogExportOptions['prices']>('none');
   const [withPhoto, setWithPhoto] = useState(false);
@@ -214,7 +220,7 @@ export function CatalogExportDialog({ visibleProducts, selectedProducts, summary
   </CatalogSheet>;
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   flex: { flex: 1 },
   group: { gap: 8 },
   option: {

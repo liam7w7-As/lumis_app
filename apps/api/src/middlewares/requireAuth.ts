@@ -9,14 +9,20 @@ export interface AuthRequest extends Request {
   userId?: number;
   businessId?: number;
   role?: 'admin' | 'seller';
+  tokenExpiresAt?: number;
 }
-export async function requireAuth(req: AuthRequest, _res: Response, next: NextFunction) {
+/** Identity only, for personal preferences and module access management. */
+export async function authenticateUser(req: AuthRequest, _res: Response, next: NextFunction) {
   if (req.userId && req.businessId) return next();
   const header = req.headers.authorization;
   const token = header?.startsWith('Bearer ') ? header.slice(7) : undefined;
   if (!token) return next(unauthorized('Falta el token de autenticación'));
   let userId: number;
-  try { userId = verifyToken(token).sub; }
+  try {
+    const payload = verifyToken(token);
+    userId = payload.sub;
+    req.tokenExpiresAt = payload.exp;
+  }
   catch { return next(unauthorized('Token inválido o expirado')); }
   try {
     const [rows] = await pool.query<RowDataPacket[]>(
@@ -26,8 +32,16 @@ export async function requireAuth(req: AuthRequest, _res: Response, next: NextFu
     req.userId = userId;
     req.businessId = Number(rows[0].business_id);
     req.role = rows[0].role;
-    await licenseAccess(req,_res,next);
+    next();
   } catch (err) { next(err); }
+}
+export async function requireAuth(req: AuthRequest, res: Response, next: NextFunction) {
+  // The offline middleware has already authenticated and checked the license.
+  if (req.userId && req.businessId) return next();
+  await authenticateUser(req, res, error => {
+    if (error) return next(error);
+    void licenseAccess(req, res, next);
+  });
 }
 export function requireAdmin(req: AuthRequest, _res: Response, next: NextFunction) {
   if (req.role !== 'admin') return next(new ApiError(403, 'Solo el administrador puede realizar esta acción'));

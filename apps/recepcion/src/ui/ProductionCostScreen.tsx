@@ -1,10 +1,11 @@
+import { useReceptionHost, useReceptionMoney, useReceptionStyles } from './ReceptionHost';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
 import { BackHandler, FlatList, Keyboard, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { createCatalogId } from '../lib/catalogId';
 import { catalogUnitKey } from '../lib/catalogUnits';
-import { calculatePpp, type CatalogLot, type CatalogProduct } from '../lib/catalogTypes';
+import { calculateProductPpp, type CatalogLot, type CatalogProduct } from '../lib/catalogTypes';
 import {
   buildProductionCosting, calculateProductionCost, calculateProductionMaterialTotal, parseProductionDecimal,
   PRODUCTION_COST_LIMITS, validateProductionCostDraft,
@@ -12,7 +13,7 @@ import {
 } from '../lib/productionCost';
 import type { ReceptionUser } from '../lib/types';
 import { CatalogUnitField } from './CatalogUnitField';
-import { Card, CatalogDialog, CatalogField, FormFrame, formatAmount, formatQuantity, Heading, Muted, normalizeCatalogText } from './catalogUi';
+import { Card, CatalogDialog, CatalogField, FormFrame, formatQuantity, Heading, Muted, normalizeCatalogText } from './catalogUi';
 import { fonts, layout, shape } from './designTokens';
 import { Button, colors, describeError, factorFor, Notice, Page, Title } from './ReceptionScreens';
 
@@ -59,6 +60,8 @@ function toDraft(values: EditorValues): ProductionCostDraft {
 }
 
 function Totals({ totals, unit, scale }: { totals: ProductionCostTotals | null; unit: string; scale: number }) {
+  const formatAmount = useReceptionMoney();
+  const styles = useReceptionStyles(baseStyles);
   return <View style={styles.totals} accessibilityLiveRegion="polite">
     <Heading scale={scale}>Resultado</Heading>
     {(['materials', 'labor', 'expenses'] as const).map((key, index) => <View style={styles.totalRow} key={key}>
@@ -76,6 +79,7 @@ function Totals({ totals, unit, scale }: { totals: ProductionCostTotals | null; 
 function ProductPicker({ products, ppp, onSelect, onClose, scale }: {
   products: readonly CatalogProduct[]; ppp: ReadonlyMap<string, number | null>; onSelect: (product: CatalogProduct) => void; onClose: () => void; scale: number;
 }) {
+  const formatAmount = useReceptionMoney();
   const [query, setQuery] = useState('');
   const filtered = useMemo(() => {
     const search = normalizeCatalogText(query);
@@ -94,13 +98,15 @@ function ProductPicker({ products, ppp, onSelect, onClose, scale }: {
 function ExpenseFields({ kind, rows, update, errors, disabled, scale, canAdd }: {
   kind: 'labor' | 'expenses'; rows: ExpenseRow[]; update: (rows: ExpenseRow[]) => void; errors: Errors; disabled: boolean; scale: number; canAdd: boolean;
 }) {
+  const { currency } = useReceptionHost();
+  const styles = useReceptionStyles(baseStyles);
   const title = kind === 'labor' ? 'Mano de obra' : 'Otros gastos';
   return <Card>
     <Heading scale={scale}>{title}</Heading>
     {rows.map((line, index) => <View key={line.id} style={styles.line}>
       <CatalogField label={`${kind === 'labor' ? 'Trabajo' : 'Gasto'} ${index + 1}`} value={line.name} onChangeText={name => update(rows.map(row => row.id === line.id ? { ...row, name } : row))}
         maxLength={120} editable={!disabled} error={errors[`${kind}.${index}.name`]} scale={scale} />
-      <CatalogField label={`Importe de ${kind === 'labor' ? 'trabajo' : 'gasto'} ${index + 1} (Bs.)`} value={line.amount}
+      <CatalogField label={`Importe de ${kind === 'labor' ? 'trabajo' : 'gasto'} ${index + 1} (${currency})`} value={line.amount}
         onChangeText={amount => update(rows.map(row => row.id === line.id ? { ...row, amount } : row))} keyboardType="decimal-pad" inputMode="decimal" maxLength={13}
         editable={!disabled} error={errors[`${kind}.${index}.amount`]} scale={scale} />
       <Button label={`Quitar ${kind === 'labor' ? 'trabajo' : 'gasto'} ${index + 1}`} onPress={() => update(rows.filter(row => row.id !== line.id))} disabled={disabled} scale={scale} tone="quiet" />
@@ -113,6 +119,9 @@ function ExpenseFields({ kind, rows, update, errors, disabled, scale, canAdd }: 
 function CostEditor({ costing, products, lots, units, onAddUnit, onSave, onClose, scale }: Omit<ProductionCostScreenProps, 'user' | 'onBack' | 'costings'> & {
   costing: ProductionCosting | null; onClose: () => void; scale: number;
 }) {
+  const { currency } = useReceptionHost();
+  const formatAmount = useReceptionMoney();
+  const styles = useReceptionStyles(baseStyles);
   const [initial] = useState(() => editorValues(costing));
   const [values, setValues] = useState(initial);
   const [errors, setErrors] = useState<Errors>({});
@@ -131,8 +140,8 @@ function CostEditor({ costing, products, lots, units, onAddUnit, onSave, onClose
       group.push(lot);
       groups.set(lot.productId, group);
     }
-    const productUnits = new Map(products.map(product => [product.id, catalogUnitKey(product.unit ?? 'Unidad')]));
-    return new Map([...groups].map(([id, productLots]) => [id, productLots.every(lot => catalogUnitKey(lot.unit ?? 'Unidad') === productUnits.get(id)) ? calculatePpp(productLots) : null]));
+    const byId = new Map(products.map(product => [product.id, product]));
+    return new Map([...groups].map(([id, productLots]) => [id, byId.has(id) ? calculateProductPpp(byId.get(id)!, productLots) : null]));
   }, [lots, products]);
   const draft = useMemo(() => toDraft(values), [values]);
   const preview = useMemo(() => {
@@ -208,7 +217,7 @@ function CostEditor({ costing, products, lots, units, onAddUnit, onSave, onClose
           <CatalogUnitField label={`Unidad del material ${index + 1}`} units={units} value={line.unit} onChange={unit => updateMaterial(line.id, { unit })} onAdd={onAddUnit} scale={scale} error={errors[`materials.${index}.unit`]} disabled={busy || line.productId !== null} />
           <CatalogField label={`Cantidad de material ${index + 1}`} value={line.quantity} onChangeText={quantity => updateMaterial(line.id, { quantity })}
             keyboardType="decimal-pad" inputMode="decimal" maxLength={13} editable={!busy} error={errors[`materials.${index}.quantity`]} scale={scale} />
-          <CatalogField label={`Costo por ${line.unit.trim() || 'unidad'} de material ${index + 1} (Bs.)`} value={line.unitCost} onChangeText={unitCost => updateMaterial(line.id, { unitCost })}
+          <CatalogField label={`Costo por ${line.unit.trim() || 'unidad'} de material ${index + 1} (${currency})`} value={line.unitCost} onChangeText={unitCost => updateMaterial(line.id, { unitCost })}
             keyboardType="decimal-pad" inputMode="decimal" maxLength={13} editable={!busy} error={errors[`materials.${index}.unitCost`]} scale={scale} />
           {currentPpp != null && <Button label={`Usar PPP actual: ${formatAmount(currentPpp)}`} onPress={() => updateMaterial(line.id, { unitCost: String(currentPpp) })} disabled={busy} scale={scale} tone="quiet" />}
           {line.productId && currentPpp == null && <Muted scale={scale}>Sin PPP disponible. Escribe el costo por unidad.</Muted>}
@@ -236,18 +245,40 @@ function CostEditor({ costing, products, lots, units, onAddUnit, onSave, onClose
 }
 
 function CostWorkspace(props: ProductionCostScreenProps) {
+  const formatAmount = useReceptionMoney();
+  const host = useReceptionHost();
+  const writable = host.allows('writeCatalog');
+  const styles = useReceptionStyles(baseStyles);
   const scale = factorFor(props.user.textSize);
   const [editing, setEditing] = useState<{ costing: ProductionCosting | null } | null>(null);
   const [query, setQuery] = useState('');
   const [saved, setSaved] = useState(false);
   const filtered = useMemo(() => props.costings.filter(costing => normalizeCatalogText(costing.name).includes(normalizeCatalogText(query))), [props.costings, query]);
+  if (editing && !writable) return <Page>
+    <Title title={editing.costing?.name ?? 'Costo de producción'} scale={scale} onBack={() => setEditing(null)} />
+    <Notice tone="warning" message="Acceso de consulta. Los cálculos guardados siguen disponibles." scale={scale} />
+    {editing.costing && <>
+      <Muted scale={scale}>{formatQuantity(editing.costing.quantityProduced)} {editing.costing.unit}</Muted>
+      <Totals totals={editing.costing.totals} unit={editing.costing.unit} scale={scale} />
+      {!!editing.costing.materials.length && <Card><Heading scale={scale}>Materiales</Heading>
+        {editing.costing.materials.map(line => <View key={line.id} style={styles.line}>
+          <Heading scale={scale}>{line.name}</Heading>
+          <Muted scale={scale}>{formatQuantity(line.quantity)} {line.unit} × {formatAmount(line.unitCost)}</Muted>
+        </View>)}
+      </Card>}
+      {(['labor', 'expenses'] as const).map(kind => !!editing.costing![kind].length && <Card key={kind}>
+        <Heading scale={scale}>{kind === 'labor' ? 'Mano de obra' : 'Otros gastos'}</Heading>
+        {editing.costing![kind].map(line => <Muted key={line.id} scale={scale}>{line.name}: {formatAmount(line.amount)}</Muted>)}
+      </Card>)}
+    </>}
+  </Page>;
   if (editing) return <CostEditor key={editing.costing?.id ?? 'new'} {...props} costing={editing.costing} scale={scale} onClose={() => setEditing(null)}
     onSave={async draft => { await props.onSave(draft); setSaved(true); }} />;
   return <SafeAreaView style={styles.safe}>
     <FlatList data={filtered} keyExtractor={item => item.id} contentContainerStyle={styles.list} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
       ListHeaderComponent={<View style={styles.listHeader}>
         <Title title="Costo de producción" description="Calcula el costo total y por unidad de tu producción." scale={scale} onBack={props.onBack} />
-        <Button label="Nuevo cálculo" icon="add-outline" onPress={() => { setSaved(false); setEditing({ costing: null }); }} scale={scale} />
+        <Button label="Nuevo cálculo" icon="add-outline" disabled={!writable} onPress={() => { if (writable) { setSaved(false); setEditing({ costing: null }); } }} scale={scale} />
         {saved && <Notice tone="success" message="Cálculo guardado en este dispositivo. Se sincronizará cuando haya conexión." scale={scale} />}
         <CatalogField label="Buscar cálculo guardado" value={query} onChangeText={setQuery} scale={scale} maxLength={120} />
         <Heading scale={scale}>Cálculos guardados</Heading>
@@ -264,11 +295,12 @@ function CostWorkspace(props: ProductionCostScreenProps) {
 }
 
 export function ProductionCostScreen(props: ProductionCostScreenProps) {
-  if (props.user.role !== 'admin') return <Page><Title title="Costo de producción" onBack={props.onBack} scale={factorFor(props.user.textSize)} /><Notice message="Solo los administradores pueden consultar costos de producción." scale={factorFor(props.user.textSize)} /></Page>;
+  const host = useReceptionHost();
+  if (props.user.role !== 'admin' || !host.allows('viewCosts')) return <Page><Title title="Costo de producción" onBack={props.onBack} scale={factorFor(props.user.textSize)} /><Notice message="Solo los administradores pueden consultar costos de producción." scale={factorFor(props.user.textSize)} /></Page>;
   return <CostWorkspace {...props} />;
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.background },
   list: { padding: 20, paddingBottom: 36, width: '100%', maxWidth: layout.contentWidth + 40, alignSelf: 'center' },
   listHeader: { gap: 18, paddingBottom: 18 },

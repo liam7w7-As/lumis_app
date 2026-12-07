@@ -3,11 +3,12 @@ import { Router } from 'express';
 import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { z } from 'zod';
 import { pool } from '../db/pool';
-import { ApiError } from '../middlewares/errorHandler';
+import { ApiError, unauthorized } from '../middlewares/errorHandler';
 import { requireAuth, type AuthRequest } from '../middlewares/requireAuth';
 import { decodeImage } from '../lib/imageUpload';
 import { assertWritable, consumeUsage } from '../lib/licenses';
 import { monthKey, PLANS } from '../lib/plans';
+import { pendingScanReservations, recentMeteredScans } from '../lib/scanReservations';
 import { rankScanProducts, type ScanProduct } from '../lib/quoteScanMatching';
 import { readQuoteImage, scannedListSchema, scannerAvailable, type QuoteImageReader, type ScannedLine } from '../lib/quoteVision';
 
@@ -37,6 +38,10 @@ async function candidates(line: ScannedLine, businessId: number): Promise<ScanPr
     codigoInterno: row.codigo_interno ?? null, marca: row.marca ?? null, procedencia: row.procedencia ?? null }));
 }
 async function rollback(conn: PoolConnection) { await conn.rollback().catch(() => {}); }
+async function lockScanAccount(conn: PoolConnection, businessId: number, userId: number) {
+  const [users] = await conn.query<RowDataPacket[]>('SELECT business_id,enabled FROM users WHERE id=? FOR UPDATE', [userId]);
+  if (!users[0]?.enabled || Number(users[0].business_id) !== businessId) throw unauthorized('Tu usuario ya no está disponible en esta empresa.');
+}
 
 export function createQuoteScanRouter(reader: QuoteImageReader = readQuoteImage) {
   const router = Router();
@@ -52,6 +57,7 @@ export function createQuoteScanRouter(reader: QuoteImageReader = readQuoteImage)
       const businessId = req.businessId!, userId = req.userId!;
       conn = await pool.getConnection();
       await conn.beginTransaction();
+      await lockScanAccount(conn, businessId, userId);
       const license = await assertWritable(businessId, userId, conn, true);
       const [previous] = await conn.query<ScanRow[]>(
         `SELECT image_hash,status,result_json,lease_token,attempts,
@@ -72,16 +78,11 @@ export function createQuoteScanRouter(reader: QuoteImageReader = readQuoteImage)
       const period = license.plan === 'free' ? 'lifetime' : monthKey();
       const [usage] = await conn.query<RowDataPacket[]>(
         "SELECT used FROM license_usage WHERE business_id=? AND meter='scans' AND period_key=?", [businessId, period]);
-      const [reservations] = await conn.query<RowDataPacket[]>(
-        `SELECT COUNT(*) AS total FROM quote_scans WHERE business_id=? AND status='pending' AND period_key=?
-          AND started_at > DATE_SUB(UTC_TIMESTAMP(),INTERVAL 120 SECOND)`, [businessId, period]);
-      const reserved = Number(reservations[0].total);
+      const reserved = await pendingScanReservations(conn, businessId, period);
       if (Number(usage[0]?.used ?? 0) + reserved >= PLANS[license.plan].limits.scans)
         throw reserved > 0 ? pending() : new ApiError(403, 'Alcanzaste el cupo de escaneos de tu plan.', 'PLAN_LIMIT_REACHED');
       if (reserved >= 2) throw pending();
-      const [recent] = await conn.query<RowDataPacket[]>(
-        'SELECT COUNT(*) AS total FROM quote_scans WHERE business_id=? AND created_at > DATE_SUB(UTC_TIMESTAMP(),INTERVAL 1 MINUTE)', [businessId]);
-      if (!old && Number(recent[0].total) >= 20)
+      if (await recentMeteredScans(conn, businessId) >= 20)
         throw new ApiError(429, 'Realizaste varias lecturas seguidas. Espera un minuto antes de continuar.', 'SCAN_RATE_LIMITED');
       lease = randomUUID();
       await conn.query(
@@ -104,10 +105,12 @@ export function createQuoteScanRouter(reader: QuoteImageReader = readQuoteImage)
 
       conn = await pool.getConnection();
       await conn.beginTransaction();
+      await lockScanAccount(conn, businessId, userId);
       await assertWritable(businessId, userId, conn, true);
       const [current] = await conn.query<ScanRow[]>(
-        'SELECT lease_token,status FROM quote_scans WHERE business_id=? AND user_id=? AND scan_id=? FOR UPDATE', [businessId, userId, scanId]);
-      if (current[0]?.lease_token !== lease || current[0]?.status !== 'pending') throw pending();
+        `SELECT lease_token,status,(started_at > DATE_SUB(UTC_TIMESTAMP(),INTERVAL 120 SECOND)) AS lease_fresh
+         FROM quote_scans WHERE business_id=? AND user_id=? AND scan_id=? FOR UPDATE`, [businessId, userId, scanId]);
+      if (current[0]?.lease_token !== lease || current[0]?.status !== 'pending' || Number(current[0].lease_fresh) !== 1) throw pending();
       await consumeUsage(conn, businessId, userId, 'scans');
       await conn.query("UPDATE quote_scans SET status='complete',result_json=? WHERE business_id=? AND user_id=? AND scan_id=? AND lease_token=?",
         [JSON.stringify(result), businessId, userId, scanId, lease]);

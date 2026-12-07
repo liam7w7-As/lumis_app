@@ -3,6 +3,7 @@ import { config } from '../config';
 
 export interface TokenPayload {
   sub: number;
+  exp?: number;
 }
 
 export function signToken(userId: number): string {
@@ -16,5 +17,5 @@ export function verifyToken(token: string): TokenPayload {
   if (typeof decoded === 'string' || typeof decoded.sub !== 'number') {
     throw new Error('Token inválido');
   }
-  return { sub: decoded.sub };
+  return { sub: decoded.sub, exp: decoded.exp };
 }

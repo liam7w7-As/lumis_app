@@ -1,5 +1,5 @@
 import { TutorialTarget, TutorialHelpButton, useTutorialAvailability, withTutorial } from '../tutorials/TutorialElements';
-import { useCallback, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { router, useFocusEffect } from 'expo-router';
@@ -12,10 +12,12 @@ import { generatePdfFile, assertPdfAvailable, type PreparedPdf } from '../lib/pd
 import { feedback } from '../lib/feedback';
 import { NoticeCard } from './NoticeCard';
 import { PdfViewer } from './PdfViewer';
+import { watchDocumentConfirmation, type DocumentConfirmation } from '../lib/documentConfirmation';
 
-export type DocumentSource = { fileName: string; title: string; warnings: string[] } &
+export type DocumentSource = { fileName: string; title: string; warnings: string[]; confirmation?: DocumentConfirmation } &
   ({ html: string; pdf?: never } | { pdf: PreparedPdf; html?: never });
 type Action = 'print' | 'download' | 'share';
+type PreparedDocument = { pdf: PreparedPdf; title: string; warnings: string[] };
 function DocumentPreviewScreenContent({ loadDocument, headerAction, onBack }: {
   loadDocument: (token: string) => Promise<DocumentSource>;
   headerAction?: ReactNode;
@@ -24,58 +26,107 @@ function DocumentPreviewScreenContent({ loadDocument, headerAction, onBack }: {
   const { token } = useAuth();
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
-  const [document, setDocument] = useState<{ pdf: PreparedPdf; title: string; warnings: string[] } | null>(null);
+  const [document, setDocument] = useState<PreparedDocument | null>(null);
   const [loading, setLoading] = useState(true);
+  const [updating, setUpdating] = useState(false);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [viewerError, setViewerError] = useState<string | null>(null);
   const [viewerRevision, setViewerRevision] = useState(0);
   const [busy, setBusy] = useState<Action | null>(null);
   const lock = useRef(false);
   const requestId = useRef(0);
+  const focusEpoch = useRef(0);
+  const focused = useRef(false);
+  const latestDocument = useRef<PreparedDocument | null>(null);
+  const needsConfirmation = useRef(false);
+  const stopConfirmation = useRef<() => void>(() => {});
+  const refreshOnConfirmation = useRef<() => void>(() => {});
 
-  const load = useCallback(async () => {
+  const load = useCallback(async function prepare(background = false): Promise<PreparedDocument | null> {
     const request = ++requestId.current;
-    setLoading(true); setError(null); setViewerError(null); setDocument(null);
+    const retaining = background && !!latestDocument.current;
+    stopConfirmation.current(); stopConfirmation.current = () => {};
+    if (retaining) setUpdating(true);
+    else { setLoading(true); setDocument(null); latestDocument.current = null; }
+    setError(null); setRefreshError(null);
     try {
       if (!token) throw new Error('Inicia sesión para abrir este documento.');
       const source = await loadDocument(token);
-      if (request !== requestId.current) return;
+      if (request !== requestId.current || !focused.current) return null;
+      let confirmedDuringGeneration = false;
+      stopConfirmation.current = watchDocumentConfirmation(source.confirmation, token, () => {
+        if (request !== requestId.current || !focused.current) return;
+        confirmedDuringGeneration = true;
+        needsConfirmation.current = true;
+        refreshOnConfirmation.current();
+      });
       const pdf = source.pdf ?? await generatePdfFile(source.html, source.fileName);
-      if (request !== requestId.current) return;
-      setDocument({ pdf, title: source.title, warnings: source.warnings });
+      if (request !== requestId.current || !focused.current) return null;
+      // A native sharing action can defer the observer. Do not publish/send a
+      // provisional PDF if its number changed while this file was generating.
+      if (confirmedDuringGeneration) return prepare(background);
+      const prepared = { pdf, title: source.title, warnings: source.warnings };
+      latestDocument.current = prepared; needsConfirmation.current = false;
+      setViewerError(null); setDocument(prepared);
+      return prepared;
     } catch (err) {
-      if (request !== requestId.current) return;
+      if (request !== requestId.current || !focused.current) return null;
       const message = err instanceof Error ? err.message : 'No se pudo generar el documento.';
-      setError(message);
-      feedback.error('No se pudo abrir el documento', message);
-    } finally { if (request === requestId.current) setLoading(false); }
+      if (retaining) setRefreshError(message); else setError(message);
+      feedback.error(retaining ? 'No se pudo actualizar el PDF' : 'No se pudo abrir el documento', message);
+      return null;
+    } finally { if (request === requestId.current && focused.current) { setLoading(false); setUpdating(false); } }
   }, [token, loadDocument]);
+  useLayoutEffect(() => {
+    refreshOnConfirmation.current = () => { if (focused.current && !lock.current) void load(true); };
+  }, [load]);
   useFocusEffect(useCallback(() => {
+    focusEpoch.current++; focused.current = true; needsConfirmation.current = false; setBusy(null);
     void load();
-    return () => { requestId.current++; };
+    return () => { focused.current = false; focusEpoch.current++; requestId.current++; stopConfirmation.current(); };
   }, [load]));
 
   const action = async (kind: Action) => {
-    if (!document || loading || lock.current) return;
+    if (!latestDocument.current || loading || updating || lock.current) return;
     lock.current = true; setBusy(kind);
+    const epoch = focusEpoch.current;
+    const current = () => focused.current && epoch === focusEpoch.current;
+    let attemptedRefresh = false;
+    const fresh = async () => {
+      if (!needsConfirmation.current) return latestDocument.current;
+      attemptedRefresh = true;
+      return load(true);
+    };
     try {
-      assertPdfAvailable(document.pdf);
-      if (kind === 'print') await Print.printAsync({ uri: document.pdf.uri });
+      let target = await fresh();
+      if (!target || !current()) return;
+      assertPdfAvailable(target.pdf);
+      if (kind === 'print') await Print.printAsync({ uri: target.pdf.uri });
       else {
         if (!await Sharing.isAvailableAsync()) throw new Error('Compartir no está disponible en este dispositivo.');
-        await Sharing.shareAsync(document.pdf.uri, { mimeType: 'application/pdf', UTI: '.pdf', dialogTitle: document.title });
+        if (!current()) return;
+        target = await fresh();
+        if (!target || !current()) return;
+        assertPdfAvailable(target.pdf);
+        await Sharing.shareAsync(target.pdf.uri, { mimeType: 'application/pdf', UTI: '.pdf', dialogTitle: target.title });
       }
     } catch (err) {
-      feedback.error(kind === 'print' ? 'No se pudo imprimir' : 'No se pudo compartir',
+      if (current()) feedback.error(kind === 'print' ? 'No se pudo imprimir' : 'No se pudo compartir',
         err instanceof Error ? err.message : 'Inténtalo de nuevo.');
-    } finally { lock.current = false; setBusy(null); }
+    } finally {
+      lock.current = false;
+      if (current()) setBusy(null);
+      if (focused.current && needsConfirmation.current && (!current() || !attemptedRefresh)) refreshOnConfirmation.current();
+    }
   };
-  const showViewerError = useCallback((message: string) => {
+  const showViewerError = useCallback((uri: string, message: string) => {
+    if (!focused.current || latestDocument.current?.pdf.uri !== uri) return;
     setViewerError(message);
     feedback.error('No se pudo mostrar la vista previa', message);
   }, []);
-  const disabled = !document || loading || busy !== null;
-  useTutorialAvailability({ ready: !loading && !!document && !error && !viewerError });
+  const disabled = !document || loading || updating || busy !== null;
+  useTutorialAvailability({ ready: !loading && !updating && !!document && !error && !viewerError });
 
   return <View style={[styles.root, { backgroundColor: colors.background }]}>
     <View style={[styles.header, { paddingTop: insets.top + 8 }]}>
@@ -84,7 +135,7 @@ function DocumentPreviewScreenContent({ loadDocument, headerAction, onBack }: {
       </Pressable>
       <Text style={[styles.title, { color: colors.text }]}>Vista previa</Text>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>{headerAction}<TutorialHelpButton /><TutorialTarget id="print" ><Pressable onPress={() => { void action('print'); }} disabled={disabled} hitSlop={10} accessibilityLabel="Imprimir PDF">
-        {busy === 'print' ? <ActivityIndicator color={colors.primary} /> :
+        {busy === 'print' || updating ? <ActivityIndicator color={colors.primary} /> :
           <Ionicons name="print-outline" size={24} color={disabled ? colors.muted : colors.text} />}
       </Pressable></TutorialTarget></View>
     </View>
@@ -95,6 +146,8 @@ function DocumentPreviewScreenContent({ loadDocument, headerAction, onBack }: {
       <View style={styles.notice}><NoticeCard tone="error" title="No se pudo abrir el documento"
         message={error ?? 'Documento no encontrado'} action="Reintentar" onPress={() => { void load(); }} /></View>
     </View> : <>
+      {refreshError && <View style={styles.warning}><NoticeCard tone="error" title="Actualiza la numeración del PDF"
+        message={refreshError} action="Reintentar" onPress={() => { void load(true); }} /></View>}
       {!!document.warnings.length && <View style={styles.warning}>
         <Text style={[styles.hint, { color: colors.muted }]}>{document.warnings.join('\n')}</Text>
         <Pressable onPress={() => { void load(); }} accessibilityRole="button" style={styles.retry}>
@@ -104,7 +157,7 @@ function DocumentPreviewScreenContent({ loadDocument, headerAction, onBack }: {
       {viewerError ? <View style={styles.center}><View style={styles.notice}>
         <NoticeCard tone="error" title="El PDF está generado, pero no se pudo mostrar" message={viewerError}
           action="Reabrir visor" onPress={() => { setViewerError(null); setViewerRevision((value) => value + 1); }} />
-      </View></View> : <TutorialTarget id="paper" style={{ flex: 1 }}><PdfViewer key={document.pdf.uri + ':' + viewerRevision} pdf={document.pdf} onError={showViewerError} /></TutorialTarget>}
+      </View></View> : <TutorialTarget id="paper" style={{ flex: 1 }}><PdfViewer key={document.pdf.uri + ':' + viewerRevision} pdf={document.pdf} onError={message => showViewerError(document.pdf.uri, message)} /></TutorialTarget>}
     </>}
     <TutorialTarget id="share" ><View style={[styles.actions, { paddingBottom: insets.bottom + 10, borderColor: colors.border }]}>
       {(['download', 'share'] as const).map((kind) =>

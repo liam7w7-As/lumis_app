@@ -1,3 +1,4 @@
+import { useReceptionHost, useReceptionStyles } from './ReceptionHost';
 import type { ReactNode } from 'react';
 import { KeyboardAvoidingView, Platform, StyleSheet, Text, View } from 'react-native';
 import type { TextInputProps } from 'react-native';
@@ -21,18 +22,22 @@ export const formatAmount = (value: number) => `Bs. ${money.format(value)}`;
 export const formatQuantity = (value: number) => units.format(value);
 
 export function Card({ children }: { children: ReactNode }) {
+  const styles = useReceptionStyles(baseStyles);
   return <View style={styles.card}>{children}</View>;
 }
 
 export function Heading({ children, scale }: { children: ReactNode; scale: number }) {
+  const styles = useReceptionStyles(baseStyles);
   return <Text accessibilityRole="header" style={[styles.heading, { fontSize: 19 * scale }]}>{children}</Text>;
 }
 
 export function Muted({ children, scale, live }: { children: ReactNode; scale: number; live?: boolean }) {
+  const styles = useReceptionStyles(baseStyles);
   return <Text accessibilityLiveRegion={live ? 'polite' : undefined} style={[styles.muted, { fontSize: 15 * scale }]}>{children}</Text>;
 }
 
 export function CatalogField({ error, detected, ...props }: TextInputProps & { label: string; scale: number; error?: string; detected?: boolean }) {
+  const styles = useReceptionStyles(baseStyles);
   return (
     <View style={styles.fieldGroup}>
       <Field {...props} style={[props.style, error ? styles.invalid : undefined]} />
@@ -43,16 +48,20 @@ export function CatalogField({ error, detected, ...props }: TextInputProps & { l
 }
 
 export function DetectedHint({ scale }: { scale: number }) {
+  const { colors } = useReceptionHost();
+  const styles = useReceptionStyles(baseStyles);
   return <View style={styles.detected}><Icon name="sparkles-outline" size={12} />
     <Text style={{ color: colors.accent, fontSize: 11 * scale, fontFamily: fonts.medium }}>Leído de la ficha</Text>
   </View>;
 }
 
 export function ProductPhotoBox({ children, variant }: { children: ReactNode; variant: PhotoVariant }) {
+  const styles = useReceptionStyles(baseStyles);
   return <View style={[styles.photo, variant === 'thumbnail' ? styles.thumbnail : styles.photoDetail]}>{children}</View>;
 }
 
 export function TechnicalSummary({ product, scale }: { product: CatalogProduct; scale: number }) {
+  const styles = useReceptionStyles(baseStyles);
   const measurements = productMeasurements(product);
   const powers = [...new Set(product.sizes.flatMap(size => size.powerW === null ? [] : [size.powerW]))].sort((left, right) => left - right);
   const summary = [
@@ -99,6 +108,7 @@ export function TechnicalSummary({ product, scale }: { product: CatalogProduct; 
 }
 
 export function FormFrame({ children, footer }: { children: ReactNode; footer: ReactNode }) {
+  const styles = useReceptionStyles(baseStyles);
   return (
     <SafeAreaView style={styles.formSafe}>
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
@@ -118,7 +128,7 @@ export function CatalogDialog({ title, onClose, children, scale }: { title: stri
   </LumisDialog>;
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   flex: { flex: 1 },
   muted: { color: colors.muted, fontFamily: fonts.regular },
   heading: { color: colors.text, fontFamily: fonts.semibold },

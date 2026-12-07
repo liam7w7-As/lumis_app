@@ -47,6 +47,7 @@ function visualSheet(product: CatalogProduct) {
     '../lib/catalogUnits': { DEFAULT_CATALOG_UNIT, productMeasurements },
     '../lib/catalogFilters': {}, './ReceptionScreens': { colors: {} }, './VoiceControls': {},
     './designTokens': { fonts: {}, layout: {}, shape: {} }, './LumisPresentation': {}, './KeyboardFormScroll': {},
+    './ReceptionHost': { useReceptionHost: () => ({ colors: {} }), useReceptionStyles: (styles: unknown) => styles },
   };
   const source = readFileSync(new URL('../../apps/recepcion/src/ui/catalogUi.tsx', import.meta.url), 'utf8');
   const { outputText } = ts.transpileModule(source, { compilerOptions: {

@@ -1,3 +1,4 @@
+import { useReceptionHost, useReceptionStyles } from './ReceptionHost';
 import { useCallback, useRef, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
 import { BackHandler, Image, Keyboard, StyleSheet, Text, View } from 'react-native';
@@ -7,7 +8,7 @@ import type { CatalogAddLotOperation, CatalogCategory, CatalogLot, CatalogProduc
 import type { ReceptionUser } from '../lib/types';
 import { Card, CatalogDialog, CatalogField, FormFrame, Heading, Muted, ProductPhotoBox } from './catalogUi';
 import type { RenderCatalogPhoto } from './catalogUi';
-import { Button, colors, describeError, factorFor, Notice, Title } from './ReceptionScreens';
+import { Button, colors, describeError, factorFor, Notice, Page, Title } from './ReceptionScreens';
 import { CategoryField, SupplierField, TechnicalEditor } from './catalogFormFields';
 import type { Choice, SizeDraft } from './catalogFormFields';
 import { sheetFormValues, type ReceptionSheet } from '../lib/catalogSheet';
@@ -99,6 +100,8 @@ function LotFields({ draft, suppliers, update, errors, scale, disabled, detected
   detected?: ReadonlySet<string>;
   unit: string;
 }) {
+  const { currency } = useReceptionHost();
+  const styles = useReceptionStyles(baseStyles);
   return (
     <>
       <SupplierField suppliers={suppliers} value={draft.supplier} onChange={supplier => update({ ...draft, supplier })} error={errors.supplier} scale={scale} disabled={disabled} detected={detected?.has('supplier')} />
@@ -108,7 +111,7 @@ function LotFields({ draft, suppliers, update, errors, scale, disabled, detected
           <CatalogField label={`Cantidad recibida (${unit})`} value={draft.quantity} onChangeText={quantity => update({ ...draft, quantity })} keyboardType="decimal-pad" maxLength={13} error={errors.quantity} scale={scale} editable={!disabled} detected={detected?.has('quantity')} />
         </View>
         <View style={styles.numericCell}>
-          <CatalogField label={`Costo por ${unit} (Bs.)`} value={draft.unitCost} onChangeText={unitCost => update({ ...draft, unitCost })} keyboardType="decimal-pad" maxLength={13} error={errors.unitCost} scale={scale} editable={!disabled} detected={detected?.has('unitCost')} />
+          <CatalogField label={`Costo por ${unit} (${currency})`} value={draft.unitCost} onChangeText={unitCost => update({ ...draft, unitCost })} keyboardType="decimal-pad" maxLength={13} error={errors.unitCost} scale={scale} editable={!disabled} detected={detected?.has('unitCost')} />
         </View>
       </View>
     </>
@@ -132,6 +135,8 @@ export function ProductFormScreen({ user, product, categories, suppliers, units,
   onSave: (operation: CatalogSaveProductOperation) => Promise<void>;
   onBack: () => void;
 }) {
+  const host = useReceptionHost();
+  const styles = useReceptionStyles(baseStyles);
   const scale = factorFor(user.textSize);
   const voice = useReceptionVoice();
   const [entry, setEntry] = useState(!product);
@@ -201,7 +206,7 @@ export function ProductFormScreen({ user, product, categories, suppliers, units,
   }
 
   async function advance() {
-    if (busy.current) return;
+    if (busy.current || !host.allows('writeCatalog', user.role === 'admin')) return;
     const problems: Errors = {};
     const parsedSizes = parseSizes(sizes);
     const parsedPrice = decimal(salePrice, CATALOG_LIMITS.money, 2);
@@ -257,6 +262,10 @@ export function ProductFormScreen({ user, product, categories, suppliers, units,
   const price = decimal(salePrice, CATALOG_LIMITS.money, 2);
   const cost = decimal(draft.unitCost, CATALOG_LIMITS.money, 2);
   const editingDisabled = saving || picking;
+  if (!host.allows('writeCatalog', user.role === 'admin')) return <Page>
+    <Title title="Producto" scale={scale} onBack={onBack} />
+    <Notice message="Tienes acceso de consulta. No se guardarán cambios en el producto." scale={scale} tone="warning" />
+  </Page>;
   if (entry) return <ProductScanEntry scale={scale} online={online} onPickPhoto={onPickPhoto} onReadSheet={onReadSheet}
     onBack={onBack} onRead={applySheet} onManual={selected => {
       if (selected) { setPhoto(selected); setChanged(true); }
@@ -317,7 +326,7 @@ export function ProductFormScreen({ user, product, categories, suppliers, units,
             }} errors={errors} scale={scale} disabled={editingDisabled} detected={detected} unit={unit} />
           </Card>}
           <Card>
-            <CatalogField label={`Precio de venta por ${unit} (Bs.)`} value={salePrice} onChangeText={change(setSalePrice, 'salePrice')} keyboardType="decimal-pad" maxLength={13} error={errors.salePrice} scale={scale} detected={detected.has('salePrice')} />
+            <CatalogField label={`Precio de venta por ${unit} (${host.currency})`} value={salePrice} onChangeText={change(setSalePrice, 'salePrice')} keyboardType="decimal-pad" maxLength={13} error={errors.salePrice} scale={scale} detected={detected.has('salePrice')} />
             {price !== null && cost !== null && price < cost && <Notice tone="warning" message="El precio de venta es menor que el costo del lote. Puedes guardarlo si es correcto." scale={scale} />}
           </Card>
         </>
@@ -346,6 +355,8 @@ export function LotFormScreen({ user, product, suppliers, onSave, onBack }: {
   onSave: (operation: CatalogAddLotOperation) => Promise<void>;
   onBack: () => void;
 }) {
+  const host = useReceptionHost();
+  const styles = useReceptionStyles(baseStyles);
   const scale = factorFor(user.textSize);
   const [draft, setDraft] = useState(createLotDraft);
   const [changed, setChanged] = useState(false);
@@ -357,7 +368,7 @@ export function LotFormScreen({ user, product, suppliers, onSave, onBack }: {
   const cost = decimal(draft.unitCost, CATALOG_LIMITS.money, 2);
 
   async function save() {
-    if (busy.current) return;
+    if (busy.current || !host.allows('writeCatalog', user.role === 'admin')) return;
     const problems: Errors = {};
     const lot = validateLot(draft, problems);
     setErrors(problems);
@@ -376,6 +387,10 @@ export function LotFormScreen({ user, product, suppliers, onSave, onBack }: {
     }
   }
 
+  if (!host.allows('writeCatalog', user.role === 'admin')) return <Page>
+    <Title title="Lote" scale={scale} onBack={onBack} />
+    <Notice message="Tienes acceso de consulta. No se guardarán cambios en los lotes." scale={scale} tone="warning" />
+  </Page>;
   return (
     <FormFrame footer={(
       <>
@@ -394,7 +409,7 @@ export function LotFormScreen({ user, product, suppliers, onSave, onBack }: {
   );
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   backButton: { flex: 1 },
   nextButton: { flex: 2 },
   steps: { gap: 15, paddingBottom: 4 },

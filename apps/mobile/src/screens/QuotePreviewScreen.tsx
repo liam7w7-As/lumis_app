@@ -19,7 +19,7 @@ export function QuotePreviewScreen({ quoteId }: { quoteId: number }) {
     const offline = getOfflineGateway()?.status();
     if (IS_NOVALED && quoteId < 1e12 && offline?.online !== false && !offline?.pending) {
       try {
-        return { pdf: await downloadNovaledQuotePdf(quoteId, fileName, token), fileName, title: 'Cotización #' + (quote.number ?? quote.id), warnings: [] };
+        return { pdf: await downloadNovaledQuotePdf(quoteId, fileName, token), fileName, title: 'Cotización #' + (quote.number ?? quote.id), warnings: [], confirmation: { kind: 'quote', id: quoteId, number: quote.number ?? quote.id } };
       } catch (error) {
         if (!/network request failed|failed to fetch|networkerror|tardó demasiado/i.test(String(error))) throw error;
         // A connection can disappear after the last sync: the local snapshot still renders.
@@ -37,6 +37,7 @@ export function QuotePreviewScreen({ quoteId }: { quoteId: number }) {
       fileName,
       title: 'Cotización #' + (quote.number ?? quote.id),
       warnings: images.warnings,
+      confirmation: { kind: 'quote', id: quoteId, number: quote.number ?? quote.id },
     };
   }, [quoteId]);
   return <DocumentPreviewScreen key={'quote:' + quoteId} loadDocument={loadDocument} onBack={created==='1'?()=>router.replace(`/quotes/${quoteId}`):undefined}/>;

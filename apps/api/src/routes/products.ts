@@ -16,12 +16,17 @@ const createProductSchema = z.object({
   procedencia: z.string().trim().max(100).nullish().transform((v) => (v && v.length > 0 ? v : null)),
 });
 
+const listProductSchema = z.object({
+  search: z.string().trim().max(150).default(''),
+  page: z.coerce.number().int().min(1).max(1000000).optional(),
+});
+
 export const productsRouter = Router();
 productsRouter.use(requireAuth, scopeToBusiness('products'));
 
 productsRouter.get('/', requireAuth, async (req: AuthRequest, res, next) => {
   try {
-    const search = String(req.query.search ?? '').trim();
+    const { search, page } = listProductSchema.parse(req.query);
     const params: unknown[] = [req.businessId];
     let sql =
       'SELECT id, name, description, price, stock, unit, codigo_interno, marca, procedencia FROM products WHERE business_id = ?';
@@ -29,8 +34,16 @@ productsRouter.get('/', requireAuth, async (req: AuthRequest, res, next) => {
       sql += ' AND name LIKE ?';
       params.push(`%${search}%`);
     }
-    sql += ' ORDER BY name LIMIT 100';
-    const [rows] = await pool.query<RowDataPacket[]>(sql, params);
+    let meta: { currentPage: number; lastPage: number; total: number } | undefined;
+    if (page !== undefined) {
+      const [counts] = await pool.query<RowDataPacket[]>(
+        'SELECT COUNT(*) AS total FROM products WHERE business_id = ?' + (search ? ' AND name LIKE ?' : ''), params,
+      );
+      const total = Number(counts[0]?.total ?? 0);
+      meta = { currentPage: page, lastPage: Math.max(1, Math.ceil(total / 50)), total };
+    }
+    sql += ' ORDER BY name, id LIMIT ? OFFSET ?';
+    const [rows] = await pool.query<RowDataPacket[]>(sql, [...params, page === undefined ? 100 : 50, page === undefined ? 0 : (page - 1) * 50]);
     res.json({
       products: rows.map((r) => ({
         id: r.id as number,
@@ -43,6 +56,7 @@ productsRouter.get('/', requireAuth, async (req: AuthRequest, res, next) => {
         marca: (r.marca as string | null) ?? null,
         procedencia: (r.procedencia as string | null) ?? null,
       })),
+      ...(meta ? { meta } : {}),
     });
   } catch (err) {
     next(err);

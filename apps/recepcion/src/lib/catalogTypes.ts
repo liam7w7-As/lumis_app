@@ -1,4 +1,5 @@
 import type { ProductionCostDraft, ProductionCosting } from './productionCost';
+import { catalogUnitKey } from './catalogUnits';
 
 export interface CatalogCategory {
   id: string;
@@ -104,4 +105,12 @@ export function calculatePpp(lots: readonly CatalogLot[]): number | null {
   }
   if (totalQuantity === 0n) return null;
   return Number((2n * weightedCost + totalQuantity) / (2n * totalQuantity)) / 100;
+}
+
+/** A historical unit cost cannot be relabeled when the product's current unit changes. */
+export function calculateProductPpp(product: Pick<CatalogProduct, 'id' | 'unit'>, lots: readonly CatalogLot[]): number | null {
+  const received = lots.filter(lot => lot.productId === product.id);
+  const unit = catalogUnitKey(product.unit?.trim() || 'Unidad');
+  if (received.some(lot => catalogUnitKey(lot.unit?.trim() || 'Unidad') !== unit)) return null;
+  return calculatePpp(received);
 }

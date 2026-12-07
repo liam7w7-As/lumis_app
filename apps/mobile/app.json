@@ -47,7 +47,19 @@
         {
           "photosPermission": "Lumis usa tus fotos para escanear listas de productos y adjuntar comprobantes de pago.",
           "cameraPermission": "Lumis usa la cámara para escanear listas de productos y fotografiar comprobantes de pago.",
-          "microphonePermission": false
+          "microphonePermission": "Lumis usa el micrófono cuando eliges dictar los datos de un producto en Recepción."
+        }
+      ],
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Permite que Lumis use el micrófono cuando pulses Dictar en Recepción.",
+          "speechRecognitionPermission": "Permite que Lumis convierta tu voz en los campos de Recepción.",
+          "androidSpeechServicePackages": [
+            "com.google.android.googlequicksearchbox",
+            "com.google.android.tts",
+            "com.google.android.as"
+          ]
         }
       ],
       [

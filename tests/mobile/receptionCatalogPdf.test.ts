@@ -37,6 +37,14 @@ test('el PDF escapa datos del negocio y respeta las opciones de precios y fotos'
   assert.equal(withoutPrices.missingPhotos, 1);
 });
 
+for (const withPhoto of [false, true]) test(`el PDF ${withPhoto ? 'con foto' : 'en tabla'} no etiqueta por Kg un PPP recibido por Unidad`, () => {
+  const changedUnit = { ...product, unit: 'Kg' };
+  const result = buildCatalogPdfHtml({ ...settings, products: [changedUnit], options: { prices: 'purchase', withPhoto } });
+  assert.ok(result.html.includes('Compra (PPP)'));
+  assert.doesNotMatch(result.html, /Bs\. 32,00/);
+  assert.match(result.html, /Unidad: Kg/);
+});
+
 for (const withPhoto of [false, true]) test(`el PDF ${withPhoto ? 'con foto' : 'en tabla'} muestra unidad y medidas genéricas escapadas junto a las anteriores`, () => {
   const detailed = { ...product, unit: 'Caja <b>&"', measurements: [
     { name: 'Ancho <i>', value: 1.125, unit: 'm²' }, { name: 'Peso', value: 0, unit: 'Kg' },

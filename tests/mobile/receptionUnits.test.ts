@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { catalogUnits, catalogUnitKey, parseMeasurements, productMeasurements, validCatalogUnit } from '../../apps/recepcion/src/lib/catalogUnits';
-import { calculatePpp, type CatalogLot, type CatalogOperation, type CatalogSnapshot } from '../../apps/recepcion/src/lib/catalogTypes';
+import { calculatePpp, calculateProductPpp, type CatalogLot, type CatalogOperation, type CatalogSnapshot } from '../../apps/recepcion/src/lib/catalogTypes';
 import { createCatalogSync, emptyCatalog, type CatalogStore, type StoredCatalog } from '../../apps/recepcion/src/lib/catalogSync';
 import { buildProductionCosting, type ProductionCostDraft } from '../../apps/recepcion/src/lib/productionCost';
 
@@ -33,6 +33,15 @@ test('PPP conserva las unidades de los lotes y no mezcla kilos con cajas', () =>
   const lot: CatalogLot = { id: 'lot', productId: 'p', supplierId: 's', receivedOn: '2026-12-04', quantity: 10, unitCost: 2.5, unit: 'Kg' };
   assert.equal(calculatePpp([lot, { ...lot, id: 'lot2', quantity: 5, unitCost: 4, unit: 'kg' }]), 3);
   assert.equal(calculatePpp([lot, { ...lot, id: 'lot2', quantity: 1, unitCost: 20, unit: 'Caja' }]), null);
+});
+
+test('cambiar la unidad del producto no reinterpreta el costo histórico ni mezcla otros productos', () => {
+  const lot: CatalogLot = { id: 'lot', productId: 'p', supplierId: 's', receivedOn: '2026-12-01', quantity: 10, unitCost: 8, unit: 'Unidad' };
+  assert.equal(calculateProductPpp({ id: 'p', unit: 'Kg' }, [lot]), null);
+  assert.equal(calculateProductPpp({ id: 'p', unit: 'unidad' }, [lot]), 8);
+  assert.equal(calculateProductPpp({ id: 'p' }, [lot, { ...lot, id: 'foreign', productId: 'other', unitCost: 999 }]), 8);
+  assert.equal(calculateProductPpp({ id: 'p', unit: 'Kg' }, [{ ...lot, unit: 'kg', unitCost: 0 }]), 0);
+  assert.equal(calculateProductPpp({ id: 'p', unit: 'Kg' }, []), null);
 });
 
 test('restaura unidades y cálculos offline y confirma reintentos sin duplicar el presupuesto', async () => {

@@ -1,3 +1,4 @@
+import { useReceptionHost, useReceptionStyles } from './ReceptionHost';
 import { useEffect, useId, useState } from 'react';
 import { Animated, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { useReceptionVoice } from '../context/ReceptionVoiceProvider';
@@ -5,6 +6,8 @@ import { colors, fonts, shape } from './designTokens';
 import { Icon, usePressMotion } from './LumisPresentation';
 
 export function VoiceSettings({ scale }: { scale: number }) {
+  const { colors } = useReceptionHost();
+  const styles = useReceptionStyles(baseStyles);
   const voice = useReceptionVoice();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
@@ -33,6 +36,7 @@ export function VoiceSettings({ scale }: { scale: number }) {
 }
 
 export function ReadAloudButton({ text, scale = 1 }: { text: string; scale?: number }) {
+  const styles = useReceptionStyles(baseStyles);
   const voice = useReceptionVoice();
   const id = useId();
   const motion = usePressMotion();
@@ -58,6 +62,7 @@ export function DictationButton({ id, label, scale, numeric, maxLength, onResult
   disabled: boolean;
   onResult(text: string): void;
 }) {
+  const styles = useReceptionStyles(baseStyles);
   const voice = useReceptionVoice();
   const motion = usePressMotion(disabled);
   const cancel = voice?.cancel;
@@ -77,6 +82,7 @@ export function DictationButton({ id, label, scale, numeric, maxLength, onResult
 }
 
 export function VoiceStatus() {
+  const styles = useReceptionStyles(baseStyles);
   const voice = useReceptionVoice();
   if (!voice?.enabled || !voice.message) return null;
   return <View style={styles.notice}>
@@ -87,7 +93,7 @@ export function VoiceStatus() {
   </View>;
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   controlWrap: { alignSelf: 'flex-start' },
   control: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8, justifyContent: 'center', borderRadius: shape.button, paddingHorizontal: 14, paddingVertical: 9, backgroundColor: colors.tint },
   active: { backgroundColor: '#e2dcff' },

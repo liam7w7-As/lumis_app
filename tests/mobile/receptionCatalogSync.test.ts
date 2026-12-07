@@ -223,3 +223,33 @@ test('un permiso rechazado oculta el catálogo y conserva la cola para esa cuent
   assert.deepEqual(read(scope).operations, [createOperation]);
   assert.equal(await engine.loadPhoto(product.id, createOperation.id), null);
 });
+
+test('consulta bloquea nuevos lotes offline y conserva los anteriores hasta renovar', async () => {
+  const { read, store } = fixture();
+  const engine = createCatalogSync({ scope, store, apply: async () => {}, fetchCatalog: async () => emptyCatalog(),
+    fetchPhoto: async () => { throw new Error('No debe descargar fotos.'); } });
+  await engine.enqueue(createOperation);
+  engine.setWritable(false);
+  await assert.rejects(engine.enqueue(lotOperation), /consulta/);
+  assert.equal(engine.snapshot().pendingCount, 1);
+  assert.deepEqual(read(scope).operations, [createOperation]);
+  assert.equal(engine.snapshot().catalog.lots.length, 1);
+  engine.setWritable(true); await engine.enqueue(lotOperation);
+  assert.equal(engine.snapshot().pendingCount, 2);
+  assert.equal(calculatePpp(engine.snapshot().catalog.lots), 32);
+  engine.stop();
+});
+
+test('una escritura que espera inicialización no se guarda tras revocar writable', async () => {
+  const { read, store } = fixture();
+  const loading = deferred<Awaited<ReturnType<CatalogStore['load']>>>();
+  const engine = createCatalogSync({ scope, store: { ...store, load: () => loading.promise },
+    apply: async () => {}, fetchCatalog: async () => emptyCatalog(), fetchPhoto: async () => ({ base64: '', version: '' }) });
+  const pending = engine.enqueue(createOperation);
+  engine.setWritable(false);
+  loading.resolve({ remote: emptyCatalog(), operations: [], lastSyncAt: null });
+  await assert.rejects(pending, /consulta/);
+  assert.equal(engine.snapshot().pendingCount, 0);
+  assert.equal(read(scope).operations.length, 0);
+  engine.stop();
+});

@@ -59,7 +59,7 @@ export function readLocal(state: State, path: string, user: Data, connected: boo
             data = [...data].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
         else if (!(kind === 'clients' && search))
             data = [...data].sort((a, b) => String(a.name).localeCompare(String(b.name)));
-        if ((connected && !['branches', 'agents'].includes(kind)) || (kind === 'clients' && url.searchParams.has('page'))) {
+        if ((connected && !['branches', 'agents'].includes(kind)) || (['clients', 'products'].includes(kind) && url.searchParams.has('page'))) {
             const page = Math.max(1, Number(url.searchParams.get('page') ?? 1));
             const perPage = 50;
             const count = data.length;

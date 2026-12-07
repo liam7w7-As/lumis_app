@@ -1,12 +1,16 @@
 import type { CatalogExportOptions } from './catalogFilters';
-import { calculatePpp, type CatalogProduct, type CatalogSnapshot } from './catalogTypes';
+import { calculateProductPpp, type CatalogProduct, type CatalogSnapshot } from './catalogTypes';
 import { DEFAULT_CATALOG_UNIT, productMeasurements } from './catalogUnits';
+import { contrastText } from '../../../mobile/src/lib/brandColors';
 
 interface CatalogPdfContent {
   catalog: CatalogSnapshot;
   products: readonly CatalogProduct[];
   options: CatalogExportOptions;
   businessName: string;
+  primaryColor?: string;
+  logoDataUri?: string | null;
+  currency?: string;
   date: string;
   filterSummary: string;
   photos: ReadonlyMap<string, string>;
@@ -14,7 +18,6 @@ interface CatalogPdfContent {
 
 const money = new Intl.NumberFormat('es-BO', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const measure = new Intl.NumberFormat('es-BO', { maximumFractionDigits: 3 });
-const amount = (value?: number | null) => value == null ? '-' : `Bs. ${money.format(value)}`;
 const validPhoto = (value?: string): value is string => !!value && /^\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(value);
 
 function escape(value: string) {
@@ -98,7 +101,11 @@ tr:nth-child(even) td{background:#f7f5fc}
 footer{margin-top:auto;border-top:1px solid #dad6e6;padding-top:7pt;text-align:right;font-size:9pt;color:#595467}
 `;
 
-export function buildCatalogPdfHtml({ catalog, products, options, businessName, date, filterSummary, photos }: CatalogPdfContent) {
+export function buildCatalogPdfHtml({ catalog, products, options, businessName, date, filterSummary, photos, primaryColor, logoDataUri, currency }: CatalogPdfContent) {
+  const accent = primaryColor && /^#[0-9a-fA-F]{6}$/.test(primaryColor) ? primaryColor : '#5036bb';
+  const logo = logoDataUri && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(logoDataUri) ? logoDataUri : null;
+  const symbol = currency?.trim().slice(0, 10) || 'Bs.';
+  const amount = (value?: number | null) => value == null ? '-' : `${symbol} ${money.format(value)}`;
   const categoryNames = new Map(catalog.categories.map(category => [category.id, category.name]));
   const showSale = options.prices === 'sale' || options.prices === 'both';
   const showPurchase = options.prices === 'purchase' || options.prices === 'both';
@@ -122,7 +129,7 @@ export function buildCatalogPdfHtml({ catalog, products, options, businessName, 
     const nameLines = wrap(product.name, options.withPhoto ? 31 : 15.5);
     const categoryLines = wrap(category, options.withPhoto ? 38 : 16);
     const sale = showSale ? escape(amount(product.salePrice)) : '';
-    const purchase = showPurchase ? escape(amount(calculatePpp(lotsByProduct.get(product.id) ?? []))) : '';
+    const purchase = showPurchase ? escape(amount(calculateProductPpp(product, lotsByProduct.get(product.id) ?? []))) : '';
     const maxTechnicalLines = 15;
     const partCount = Math.max(1, Math.ceil(tech.length / maxTechnicalLines));
 
@@ -147,7 +154,7 @@ export function buildCatalogPdfHtml({ catalog, products, options, businessName, 
   const filters = filterSummary.trim() || 'Sin filtros';
   const filterLines = wrap(filters, 58);
   const companyLines = wrap(businessName, 28);
-  const bodyHeight = Math.max(335, 557 - Math.max(0, filterLines.length - 1) * 12 - Math.max(0, companyLines.length - 1) * 12);
+  const bodyHeight = Math.max(335, 557 - (logo ? 32 : 0) - Math.max(0, filterLines.length - 1) * 12 - Math.max(0, companyLines.length - 1) * 12);
   const pages: string[][] = [[]];
   let used = 0;
   for (const row of rows) {
@@ -163,7 +170,7 @@ export function buildCatalogPdfHtml({ catalog, products, options, businessName, 
   const pageHtml = pages.map((page, index) => `
 <section class="sheet">
   <header>
-    <div class="meta"><div class="company">${lines(companyLines)}</div><div class="date">${escape(date.split('-').reverse().join('/'))}</div></div>
+    <div class="meta"><div class="company">${logo ? `<img class="company-logo" alt="" src="${logo}"><br>` : ''}${lines(companyLines)}</div><div class="date">${escape(date.split('-').reverse().join('/'))}</div></div>
     <h1>Lista de productos</h1>
     <div class="filter">${products.length} ${products.length === 1 ? 'producto' : 'productos'} · Filtros</div>
     <div class="filter">${lines(filterLines)}</div>
@@ -173,5 +180,6 @@ export function buildCatalogPdfHtml({ catalog, products, options, businessName, 
   <footer>Página ${index + 1} de ${pages.length}</footer>
 </section>`).join('');
 
-  return { html: `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${stylesheet}</style></head><body>${pageHtml}</body></html>`, missingPhotos, pageCount: pages.length };
+  const brandedStyles = stylesheet.replaceAll('#5036bb', accent) + `\n.company-logo{display:inline-block;max-width:150pt;max-height:32pt;object-fit:contain;margin-bottom:3pt}th{color:${contrastText(accent)}}`;
+  return { html: `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${brandedStyles}</style></head><body>${pageHtml}</body></html>`, missingPhotos, pageCount: pages.length };
 }
