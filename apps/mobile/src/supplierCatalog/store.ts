@@ -6,6 +6,7 @@ export interface StoredSupplierCatalog { remote: SupplierCatalogSnapshot; operat
 export interface SupplierCatalogStore {
   load(scope: string): Promise<StoredSupplierCatalog>;
   enqueue(scope: string, operation: SupplierCatalogOperation, scanDraftKey?: string): Promise<void>;
+  enqueueBatch(scope: string, operations: readonly SupplierCatalogOperation[], scanDraftKey?: string): Promise<void>;
   commit(scope: string, snapshot: SupplierCatalogSnapshot, at: number, acknowledged: readonly string[]): Promise<void>;
   discard(scope: string, ids: readonly string[]): Promise<void>;
 }
@@ -33,6 +34,12 @@ async function createStore(): Promise<SupplierCatalogDatabase> {
   async function remove(scope: string, ids: readonly string[]) {
     for (const id of ids) await database.runAsync('DELETE FROM supplier_outbox WHERE scope=? AND operation_id=?', scope, id);
   }
+  function checkDraft(scope: string, operations: readonly SupplierCatalogOperation[], key?: string) {
+    if (key && !operations.some(operation => ['save-items', 'update-list'].includes(operation.kind)
+      && 'catalogId' in operation && key === supplierCatalogScanDraftKey(scope, operation.catalogId))) {
+      throw new Error('El borrador no pertenece a este catálogo o sesión.');
+    }
+  }
   return {
     load: scope => serialized(async () => {
       const snapshot = await database.getFirstAsync<{ payload: string; synced_at: number }>('SELECT payload,synced_at FROM supplier_snapshots WHERE scope=?', scope);
@@ -41,14 +48,22 @@ async function createStore(): Promise<SupplierCatalogDatabase> {
         operations: operations.map(row => JSON.parse(row.payload) as SupplierCatalogOperation), lastSyncAt: snapshot?.synced_at ?? null };
     }),
     enqueue: (scope, operation, draftKey) => serialized(async () => {
-      if (draftKey && (!['save-items', 'update-list'].includes(operation.kind) || !('catalogId' in operation) || draftKey !== supplierCatalogScanDraftKey(scope, operation.catalogId))) {
-        throw new Error('El borrador no pertenece a este catálogo o sesión.');
-      }
+      checkDraft(scope, [operation], draftKey);
       const save = async () => {
         await database.runAsync('INSERT INTO supplier_outbox(scope,operation_id,payload) VALUES (?,?,?)', scope, operation.id, JSON.stringify(operation));
         if (draftKey) await database.runAsync('DELETE FROM supplier_scan_drafts WHERE scope=?', draftKey);
       };
       if (draftKey) await database.withTransactionAsync(save); else await save();
+    }),
+    enqueueBatch: (scope, operations, draftKey) => serialized(async () => {
+      if (!operations.length) throw new Error('No hay cambios para guardar.');
+      checkDraft(scope, operations, draftKey);
+      await database.withTransactionAsync(async () => {
+        for (const operation of operations) {
+          await database.runAsync('INSERT INTO supplier_outbox(scope,operation_id,payload) VALUES (?,?,?)', scope, operation.id, JSON.stringify(operation));
+        }
+        if (draftKey) await database.runAsync('DELETE FROM supplier_scan_drafts WHERE scope=?', draftKey);
+      });
     }),
     commit: (scope, snapshot, at, acknowledged) => serialized(() => database.withTransactionAsync(async () => {
       await database.runAsync('INSERT INTO supplier_snapshots(scope,payload,synced_at) VALUES (?,?,?) ON CONFLICT(scope) DO UPDATE SET payload=excluded.payload,synced_at=excluded.synced_at',

@@ -99,6 +99,105 @@ test('confirmar una revisión guarda el outbox y elimina su borrador en una sola
   assert.equal((await reopened.load(scope)).operations.length, 1);
 });
 
+test('guardar la primera importación confirma proveedor, lista, filas y borrador como un solo cambio local', async t => {
+  const disk = await fixture(t); let store = await disk.open();
+  const draftKey = supplierCatalogScanDraftKey(scope, imported.catalogId);
+  await store.writeDraft(draftKey, 'review-before-supplier');
+  const states: number[] = [];
+  let remote = emptySupplierCatalog(); const sent: string[] = [];
+  let engine = createSupplierCatalogSync({ scope, store, changed(value) { states.push(value.pendingCount); },
+    fetchSnapshot: async () => remote, async apply(operation) { sent.push(operation.id); remote = projectSupplierCatalog(remote, [operation]); } });
+  engine.setWritable(true); await engine.enqueueBatch([supplier, catalog, imported], draftKey);
+  assert.deepEqual(clean(engine.snapshot().snapshot), initial);
+  assert.deepEqual(states, [0, 3]); assert.equal(await store.readDraft(draftKey), null);
+  engine.stop(); disk.close(); store = await disk.open();
+  engine = createSupplierCatalogSync({ scope, store, changed() {}, fetchSnapshot: async () => remote,
+    async apply(operation) { sent.push(operation.id); remote = projectSupplierCatalog(remote, [operation]); } });
+  engine.setWritable(true); await engine.initialize();
+  assert.deepEqual(clean(engine.snapshot().snapshot), initial);
+  engine.setOnline(true); await engine.refresh();
+  assert.deepEqual(sent, ['supplier-op', 'catalog-op', 'items-op']); assert.equal(engine.snapshot().pendingCount, 0);
+  assert.deepEqual(clean(remote), initial); engine.stop();
+});
+
+test('SQLite revierte todo el lote si falla una inserción intermedia y conserva la revisión escaneada', async t => {
+  const store = await (await fixture(t)).open();
+  const draftKey = supplierCatalogScanDraftKey(scope, imported.catalogId);
+  await store.writeDraft(draftKey, 'recoverable-review');
+  await store.enqueue(scope, catalog);
+  await assert.rejects(store.enqueueBatch(scope, [supplier, catalog, imported], draftKey));
+  assert.deepEqual(clean((await store.load(scope)).operations), [catalog]);
+  assert.equal(await store.readDraft(draftKey), 'recoverable-review');
+  await assert.rejects(store.enqueueBatch(scope, [supplier, imported], supplierCatalogScanDraftKey(scope + '-foreign', imported.catalogId)), /sesión/);
+  assert.deepEqual(clean((await store.load(scope)).operations), [catalog]);
+});
+
+test('un dato inválido, versiones desordenadas o IDs repetidos no dejan un proveedor vacío ni eliminan el borrador', async t => {
+  const store = await (await fixture(t)).open();
+  const draftKey = supplierCatalogScanDraftKey(scope, imported.catalogId);
+  await store.writeDraft(draftKey, 'keep-review');
+  const engine = createSupplierCatalogSync({ scope, store, changed() {}, fetchSnapshot: async () => emptySupplierCatalog(), apply: async () => {} });
+  engine.setWritable(true);
+  const invalidBatches: SupplierCatalogOperation[][] = [
+    [supplier, { ...catalog, expectedVersion: 1 }, imported],
+    [supplier, imported, catalog],
+    [supplier, { ...catalog, id: supplier.id }, imported],
+    [supplier, catalog, { ...imported, items: [{ ...imported.items[0], supplierPrice: -1 }] }],
+    [supplier, catalog, { ...imported, items: [{ ...imported.items[0], catalogId: 'other-catalog' }] }],
+    [supplier, catalog, { ...imported, items: [imported.items[0], { ...imported.items[0], id: 'duplicate-sku' }] }],
+  ];
+  for (const batch of invalidBatches) {
+    await assert.rejects(engine.enqueueBatch(batch, draftKey));
+    assert.equal(engine.snapshot().pendingCount, 0);
+    assert.deepEqual(clean(engine.snapshot().snapshot), emptySupplierCatalog());
+    assert.deepEqual((await store.load(scope)).operations, []);
+    assert.equal(await store.readDraft(draftKey), 'keep-review');
+  }
+  await engine.enqueueBatch([supplier, catalog, imported], draftKey);
+  await assert.rejects(engine.enqueueBatch([supplier]), /ya está guardado/);
+  assert.equal(engine.snapshot().pendingCount, 3); engine.stop();
+});
+
+test('un fallo de almacenamiento del lote conserva el estado visible y permite reintentar la misma revisión', async t => {
+  const store = await (await fixture(t)).open();
+  const draftKey = supplierCatalogScanDraftKey(scope, imported.catalogId);
+  await store.writeDraft(draftKey, 'retry-review');
+  const enqueueBatch = store.enqueueBatch; let failing = true;
+  store.enqueueBatch = async (...args) => { if (failing) throw new Error('Disk unavailable'); await enqueueBatch(...args); };
+  const engine = createSupplierCatalogSync({ scope, store, changed() {}, fetchSnapshot: async () => emptySupplierCatalog(), apply: async () => {} });
+  engine.setWritable(true);
+  await assert.rejects(engine.enqueueBatch([supplier, catalog, imported], draftKey), /Disk unavailable/);
+  assert.deepEqual(clean(engine.snapshot().snapshot), emptySupplierCatalog());
+  assert.equal(await store.readDraft(draftKey), 'retry-review');
+  failing = false; await engine.enqueueBatch([supplier, catalog, imported], draftKey);
+  assert.deepEqual(clean(engine.snapshot().snapshot), initial); assert.equal(await store.readDraft(draftKey), null);
+  engine.stop();
+});
+
+test('el lote captura sus datos al invocarse y revalida permisos al salir de la cola serial', async t => {
+  for (const revoked of [false, true]) {
+    const store = await (await fixture(t)).open();
+    const entered = deferred<void>(), resume = deferred<void>(), enqueue = store.enqueue;
+    store.enqueue = async (...args) => { entered.resolve(); await resume.promise; await enqueue(...args); };
+    const engine = createSupplierCatalogSync({ scope, store, changed() {}, fetchSnapshot: async () => emptySupplierCatalog(), apply: async () => {} });
+    engine.setWritable(true);
+    const unrelated: SupplierCatalogOperation = { ...supplier, id: 'unrelated', supplier: { ...supplier.supplier, id: 'other-supplier' } };
+    const first = engine.enqueue(unrelated); await entered.promise;
+    const batch = clean([supplier, catalog, imported]), next = engine.enqueueBatch(batch);
+    (batch[0] as typeof supplier).supplier.name = 'Changed while queued';
+    if (revoked) engine.setWritable(false);
+    resume.resolve(); await first;
+    if (revoked) {
+      await assert.rejects(next, /acceso/); assert.equal(engine.snapshot().pendingCount, 1);
+      assert.equal(engine.snapshot().snapshot.catalogs.length, 0);
+    } else {
+      await next; assert.equal(engine.snapshot().pendingCount, 4);
+      assert.equal(engine.snapshot().snapshot.suppliers.find(row => row.id === supplier.supplier.id)?.name, 'Molino');
+    }
+    engine.stop();
+  }
+});
+
 test('actualizar lista confirma filas y ausentes junto al borrador escaneado, y SQLite revierte el conjunto ante un fallo', async t => {
   const disk = await fixture(t); let store = await disk.open();
   const baseline: SupplierCatalogSnapshot = { ...clean(initial),

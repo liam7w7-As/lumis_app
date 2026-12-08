@@ -70,6 +70,7 @@ function app() {
     const calls = { enqueue: [] as SupplierCatalogOperation[], discard: [] as string[], refresh: 0 };
     host.props.engineRef.current = { identity: host.props.identity, engine: {
       async enqueue(value: SupplierCatalogOperation) { calls.enqueue.push(value); },
+      async enqueueBatch(values: SupplierCatalogOperation[]) { calls.enqueue.push(...values); },
       async discardOperation(id: string) { calls.discard.push(id); },
       async refresh() { calls.refresh++; },
     } };
@@ -93,6 +94,7 @@ for (const change of [
     screen.account(change.account); const active = screen.bindEngine();
     assert.notEqual(screen.current().enqueue, oldValue.enqueue, 'Cada identidad necesita sus propios handlers.');
     await assert.rejects(oldValue.enqueue(operation), /Tu sesión cambió/);
+    await assert.rejects(oldValue.enqueueBatch([operation]), /Tu sesión cambió/);
     await assert.rejects(oldValue.discardOperation('blocked-A'), /Tu sesión cambió/);
     await oldValue.refresh();
     assert.deepEqual(previous, { enqueue: [], discard: [], refresh: 0 });
@@ -109,11 +111,18 @@ test('los handlers vigentes escriben y descartan únicamente en el engine de su 
   assert.deepEqual(active, { enqueue: [operation], discard: ['blocked-B'], refresh: 1 });
 });
 
+test('el proveedor entrega un lote únicamente al engine de la cuenta vigente', async () => {
+  const screen = app(), calls = screen.bindEngine();
+  await screen.current().enqueueBatch([operation, { ...operation, id: 'operation-B' }]);
+  assert.deepEqual(calls.enqueue.map(value => value.id), ['operation-A', 'operation-B']);
+});
+
 test('un vendedor no puede escribir ni descartar aunque exista un engine con su identidad', async () => {
   const screen = app();
   screen.account({ ...administrator, user: { ...administrator.user!, role: 'seller' } });
   const active = screen.bindEngine();
   await assert.rejects(screen.current().enqueue(operation), /consulta/);
+  await assert.rejects(screen.current().enqueueBatch([operation]), /consulta/);
   await assert.rejects(screen.current().discardOperation('blocked-A'), /no permite revisar/);
   assert.deepEqual(active, { enqueue: [], discard: [], refresh: 0 });
 });
@@ -133,6 +142,7 @@ test('cerrar sesión invalida callbacks incluso antes de que el controller limpi
   screen.account({ token: null, user: null });
   assert.equal(screen.controller(), '');
   await assert.rejects(previous.enqueue(operation), /Tu sesión cambió/);
+  await assert.rejects(previous.enqueueBatch([operation]), /Tu sesión cambió/);
   await assert.rejects(previous.discardOperation('blocked-A'), /Tu sesión cambió/);
   await previous.refresh();
   assert.deepEqual(calls, { enqueue: [], discard: [], refresh: 0 });
@@ -143,6 +153,7 @@ test('una licencia de consulta invalida handlers de escritura anteriores antes d
   screen.readOnly(true);
   assert.equal(screen.current().canManage, false);
   await assert.rejects(previous.enqueue(operation), /consulta/); assert.equal(calls.enqueue.length, 0);
+  await assert.rejects(previous.enqueueBatch([operation]), /consulta/); assert.equal(calls.enqueue.length, 0);
   screen.readOnly(false); await screen.current().enqueue(operation); assert.equal(calls.enqueue.length, 1);
 });
 

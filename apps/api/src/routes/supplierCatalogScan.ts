@@ -14,23 +14,27 @@ import { ApiError, unauthorized } from '../middlewares/errorHandler';
 import { authenticateUser, type AuthRequest } from '../middlewares/requireAuth';
 
 const uuid = z.string().uuid().transform(value => value.toLowerCase());
-const inputSchema = z.object({ scanId: uuid, catalogId: uuid,
+const inputSchema = z.object({ scanId: uuid, catalogId: uuid.nullable().default(null),
   base64: z.string().min(1).max(Math.ceil(SUPPLIER_CATALOG_SCAN_LIMITS.imageBytes / 3) * 4 + 256) }).strict();
 const pending = () => new ApiError(409, 'Hay una lectura en curso. Espera un momento y reintenta con la misma página.', 'SCAN_PENDING');
 interface ScanRow extends RowDataPacket {
-  catalog_id: string; image_hash: string; state: 'pending' | 'complete' | 'failed'; result_json: string | null;
+  catalog_id: string | null; image_hash: string; state: 'pending' | 'complete' | 'failed'; result_json: string | null;
   lease_token: string; attempts: number; lease_fresh: number; attempt_fresh: number;
 }
-async function lockAdministrator(connection: PoolConnection, businessId: number, userId: number, catalogId: string) {
+async function lockAdministrator(connection: PoolConnection, businessId: number, userId: number, catalogId: string | null) {
   const [users] = await connection.query<RowDataPacket[]>(
     'SELECT enabled,role,business_id FROM users WHERE id=? FOR UPDATE', [userId]);
   if (!users[0]?.enabled || Number(users[0].business_id) !== businessId) throw unauthorized('Tu usuario ya no está disponible en esta empresa.');
   if (users[0].role !== 'admin') throw new ApiError(403, 'Solo el administrador puede leer catálogos de proveedores.', 'CATALOG_ACCESS_DENIED');
   // Lock order matches catalog mutations: account, then company license, then catalog.
   const license = await assertWritable(businessId, userId, connection, true);
-  const [catalogs] = await connection.query<RowDataPacket[]>(
-    'SELECT id FROM supplier_catalogs WHERE business_id=? AND id=? FOR UPDATE', [businessId, catalogId]);
-  if (!catalogs.length) throw new ApiError(404, 'El catálogo no está disponible en esta empresa.', 'CATALOG_NOT_FOUND');
+  // An unassigned scan is a private review receipt, not a published catalog.
+  // Existing targets retain the same tenant-bound lock and validation.
+  if (catalogId !== null) {
+    const [catalogs] = await connection.query<RowDataPacket[]>(
+      'SELECT id FROM supplier_catalogs WHERE business_id=? AND id=? FOR UPDATE', [businessId, catalogId]);
+    if (!catalogs.length) throw new ApiError(404, 'El catálogo no está disponible en esta empresa.', 'CATALOG_NOT_FOUND');
+  }
   return license;
 }
 

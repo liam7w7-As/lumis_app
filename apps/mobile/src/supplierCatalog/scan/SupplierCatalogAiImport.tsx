@@ -24,6 +24,8 @@ export interface SupplierCatalogAiImportProps {
   catalog: SupplierCatalog | null;
   existingItems?: readonly SupplierCatalogItem[];
   disabled?: boolean;
+  suspended?: boolean;
+  unassigned?: boolean;
   onClose(): void;
   onImport(items: SupplierCatalogItemInput[], source: { type: 'pdf' | 'images'; name: string }, draftKey?: string): Promise<void>;
 }
@@ -34,7 +36,7 @@ export function SupplierCatalogAiImport(props: SupplierCatalogAiImportProps) {
   return <ScanImportSession key={scope + token + props.catalog.id} {...props} catalog={props.catalog} token={token} scope={scope} />;
 }
 
-function ScanImportSession({ catalog, token, scope, disabled = false, onClose, onImport }: SupplierCatalogAiImportProps & {
+function ScanImportSession({ catalog, token, scope, disabled = false, suspended = false, unassigned = false, onClose, onImport }: SupplierCatalogAiImportProps & {
   catalog: SupplierCatalog; token: string; scope: string;
 }) {
   const catalogs = useSupplierCatalog();
@@ -53,7 +55,7 @@ function ScanImportSession({ catalog, token, scope, disabled = false, onClose, o
   const [localError, setLocalError] = useState<string | null>(null);
   const [pdfFailed, setPdfFailed] = useState(false);
   const [pdfAttempt, setPdfAttempt] = useState(0);
-  const reader = useMemo(() => createCatalogPageReader(requestOnline, token, catalog.id), [token, catalog.id]);
+  const reader = useMemo(() => createCatalogPageReader(requestOnline, token, unassigned ? null : catalog.id), [token, catalog.id, unassigned]);
   useEffect(() => {
     alive.current = true;
     let owned: ReturnType<typeof createCatalogScanSession> | null = null;
@@ -215,7 +217,7 @@ function ScanImportSession({ catalog, token, scope, disabled = false, onClose, o
   const statusText = saving ? 'Guardando artículos…' : preparing ? `Preparando PDF · página ${preparation.nextPage}${preparation.total ? ` de ${preparation.total}` : ''}`
     : working ? 'Preparando archivos…' : state.reading ? `Leyendo página ${state.progress?.current ?? 1} de ${state.progress?.total ?? 1}…` : '';
   return <>
-    <CatalogScanReview visible title={catalog.name} pages={state.draft.pages} rows={state.draft.rows} issues={review.issues} ready={state.ready}
+    <CatalogScanReview visible={!suspended} title={catalog.name} pages={state.draft.pages} rows={state.draft.rows} issues={review.issues} ready={state.ready}
       busy={working || saving || preparing} reading={state.reading} canRead={canRead} canSave={canSave} disabled={disabled}
       statusText={statusText} error={localError || state.error} hasDraft={!!preparation || !!state.draft.pages.length || !!state.draft.rows.length}
       recovery={!state.ready && !!state.error} onRecover={() => { void recover(); }}

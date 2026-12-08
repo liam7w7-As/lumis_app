@@ -97,7 +97,7 @@ test('el catálogo lee páginas completas con recibos, permisos y cupos comparti
   assert.notEqual(membership.memberId, admin.id, 'El cupo se verifica con el usuario principal de Lumis, no con el miembro de Recepción.');
   const image = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1]).toString('base64');
   const otherImage = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 2]).toString('base64');
-  const scan = (scanId = randomUUID(), status = 200, token = admin.token, target = catalogId, base64 = image) =>
+  const scan = (scanId = randomUUID(), status = 200, token = admin.token, target: string | null = catalogId, base64 = image) =>
     call('/api/catalog/scan', token, { scanId, catalogId: target, base64 }, status);
   const quote = (status = 200) => call('/api/quotes/scan', admin.token, { scanId: randomUUID(), base64: image }, status);
   const reception = (status = 200) => call('/api/modules/recepcion/scan', admin.token, { scanId: randomUUID(), base64: image }, status);
@@ -132,6 +132,61 @@ test('el catálogo lee páginas completas con recibos, permisos y cupos comparti
     const large = Buffer.alloc(2_000_001); Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(large);
     assert.equal((await scan(randomUUID(), 413, admin.token, catalogId, large.toString('base64'))).code, 'CATALOG_SCAN_TOO_LARGE');
     assert.equal(reads, 0); assert.equal(await usage(), 0);
+  });
+
+  await t.test('lee antes de crear proveedor y separa los recibos de cada usuario y empresa', async () => {
+    const draftBusiness = await business('Solo borradores'), independentBusiness = await business('Borradores independientes');
+    const owner = await account(draftBusiness, 'catalog_draft_owner'), colleague = await account(draftBusiness, 'catalog_draft_colleague');
+    const independent = await account(independentBusiness, 'catalog_draft_independent');
+    const id = randomUUID(), before = reads;
+    await call('/api/catalog/scan', undefined, { scanId: id, base64: image }, 401);
+    assert.equal((await scan(id, 403, seller.token, null)).code, 'CATALOG_ACCESS_DENIED');
+    reader = async () => page('Borrador privado del administrador');
+    const first = await call('/api/catalog/scan', owner.token, { scanId: id, base64: image });
+    assert.equal(reads, before + 1); assert.equal(await usage(draftBusiness), 1);
+    assert.deepEqual(await scan(id, 200, owner.token, null), first, 'Omitir catálogo y enviar null recuperan el mismo recibo.');
+    assert.equal(reads, before + 1); assert.equal(await usage(draftBusiness), 1);
+    assert.equal((await scan(id, 409, owner.token, null, otherImage)).code, 'SCAN_ID_REUSED');
+    await scan(randomUUID(), 404, owner.token, foreignCatalog);
+    await scan(randomUUID(), 404, owner.token, randomUUID());
+    await call('/api/catalog/scan', owner.token, { scanId: id, catalogId: '', base64: image }, 400);
+    reader = async () => page('Borrador del otro administrador');
+    assert.equal((await scan(id, 200, colleague.token, null)).scan.items[0].name, 'Borrador del otro administrador');
+    assert.equal(await usage(draftBusiness), 2);
+    reader = async () => page('Borrador de otra empresa');
+    assert.equal((await scan(id, 200, independent.token, null)).scan.items[0].name, 'Borrador de otra empresa');
+    assert.deepEqual(await scan(id, 200, owner.token, null), first);
+    assert.equal(reads, before + 3); assert.equal(await usage(independentBusiness), 1);
+    const [receipts] = await db.query<RowDataPacket[]>(
+      'SELECT catalog_id FROM supplier_catalog_scans WHERE business_id=? AND user_id=? AND scan_id=?', [draftBusiness, owner.id, id]);
+    assert.equal(receipts[0].catalog_id, null);
+    for (const businessId of [draftBusiness, independentBusiness]) {
+      const snapshot = (await call('/api/catalog/snapshot', businessId === draftBusiness ? owner.token : independent.token)).snapshot;
+      assert.deepEqual(snapshot.suppliers, []); assert.deepEqual(snapshot.catalogs, []); assert.deepEqual(snapshot.items, []);
+      const [commercial] = await db.query<RowDataPacket[]>('SELECT COUNT(*) AS total FROM products WHERE business_id=?', [businessId]);
+      assert.equal(Number(commercial[0].total), 0, 'La lectura no publica productos del negocio.');
+    }
+  });
+
+  await t.test('un scanId no puede pasar de borrador a catálogo ni de catálogo a borrador', async () => {
+    await reset(); const draftId = randomUUID(), boundId = randomUUID(), before = reads;
+    await scan(draftId, 200, admin.token, null);
+    assert.equal((await scan(draftId, 409)).code, 'SCAN_ID_REUSED');
+    await scan(boundId);
+    assert.equal((await scan(boundId, 409, admin.token, null)).code, 'SCAN_ID_REUSED');
+    assert.equal(reads, before + 2); assert.equal(await usage(), 2);
+  });
+
+  await t.test('una lectura sin proveedor reserva el mismo cupo compartido con cotizaciones y Recepción', async () => {
+    await reset(4); const gate = waitReader('catalog'), id = randomUUID();
+    const running = scan(id, 200, admin.token, null); await gate.started;
+    try {
+      assert.equal((await quote(409)).code, 'SCAN_PENDING');
+      assert.equal((await reception(409)).code, 'SCAN_PENDING');
+      assert.equal((await scan(randomUUID(), 409, admin.token, null)).code, 'SCAN_PENDING');
+      assert.equal(await usage(), 4);
+    } finally { gate.finish(); }
+    await running; assert.equal(await usage(), 5);
   });
 
   await t.test('replay conserva resultado y consume una vez sin guardar productos, artículos ni cambios en el catálogo', async () => {
@@ -243,9 +298,9 @@ test('el catálogo lee páginas completas con recibos, permisos y cupos comparti
   });
 
   await t.test('deshabilitar, degradar o vencer la licencia durante IA impide entregar y cobrar la página', async () => {
-    for (const change of ['disabled', 'role', 'license'] as const) {
+    for (const target of [catalogId, null]) for (const change of ['disabled', 'role', 'license'] as const) {
       await reset(); if (change === 'license') await db.execute("UPDATE business_licenses SET plan='pro',expires_at='2099-01-01' WHERE business_id=?", [businessA]);
-      const gate = waitReader('catalog'), running = scan(randomUUID(), change === 'disabled' ? 401 : 403); await gate.started;
+      const gate = waitReader('catalog'), running = scan(randomUUID(), change === 'disabled' ? 401 : 403, admin.token, target); await gate.started;
       if (change === 'disabled') await db.execute('UPDATE users SET enabled=0 WHERE id=?', [admin.id]);
       else if (change === 'role') await db.execute("UPDATE users SET role='seller' WHERE id=?", [admin.id]);
       else await db.execute("UPDATE business_licenses SET expires_at='2000-01-01' WHERE business_id=?", [businessA]);
@@ -316,6 +371,8 @@ test('el catálogo lee páginas completas con recibos, permisos y cupos comparti
 
   await t.test('la migración es repetible y pdf/images solo se publican mediante revisión y sync explícito', async () => {
     await reset(); const sql = await fs.readFile(path.resolve('migrations/040_supplier_catalog_scans.sql'), 'utf8'); await db.query(sql); await db.query(sql);
+    const unassigned = await fs.readFile(path.resolve('migrations/042_supplier_catalog_unassigned_scans.sql'), 'utf8');
+    await db.query(unassigned); await db.query(unassigned);
     for (const [at, type] of ['pdf', 'images'].entries()) {
       await call('/api/catalog/sync', admin.token, { id: randomUUID(), kind: 'save-items', catalogId, expectedVersion: at + 1,
         items: [{ id: randomUUID(), catalogId, sku: '', name: 'Artículo revisado', description: '', unit: 'Unidad', brand: '', origin: '', supplierPrice: null, salePrice: 0 }],

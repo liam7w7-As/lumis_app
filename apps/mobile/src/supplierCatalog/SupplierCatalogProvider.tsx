@@ -14,12 +14,13 @@ export interface SupplierCatalogContextValue extends SupplierCatalogSyncSnapshot
   canManage: boolean;
   readOnly: boolean;
   enqueue(operation: SupplierCatalogOperation, scanDraftKey?: string): Promise<void>;
+  enqueueBatch(operations: SupplierCatalogOperation[], scanDraftKey?: string): Promise<void>;
   refresh(): Promise<void>;
   discardOperation(id: string): Promise<void>;
 }
 const unavailable = async () => { throw new Error('Espera a que se abra el catálogo de proveedores.'); };
 const fallback: SupplierCatalogContextValue = { ...initialSupplierCatalogState(), canManage: false, readOnly: true,
-  enqueue: unavailable, refresh: async () => {}, discardOperation: unavailable };
+  enqueue: unavailable, enqueueBatch: unavailable, refresh: async () => {}, discardOperation: unavailable };
 const Context = createContext<SupplierCatalogContextValue>(fallback);
 type CatalogEngine = ReturnType<typeof createSupplierCatalogSync>;
 type ScopedEngine = { identity: string; engine: CatalogEngine };
@@ -32,9 +33,11 @@ function CatalogController({ scope, identity, token, businessId, role, online, w
 }) {
   const client = useMemo(() => createSupplierCatalogClient(requestOnline, token, businessId, role), [token, businessId, role]);
   const connected = useRef(online), allowed = useRef(writable);
-  useLayoutEffect(() => { connected.current = online; allowed.current = writable; }, [online, writable]);
+  useLayoutEffect(() => {
+    connected.current = online; allowed.current = writable;
+    if (engineRef.current?.identity === identity) engineRef.current.engine.setWritable(writable);
+  }, [online, writable, engineRef, identity]);
   useEffect(() => { if (engineRef.current?.identity === identity) engineRef.current.engine.setOnline(online); }, [engineRef, identity, online]);
-  useEffect(() => { if (engineRef.current?.identity === identity) engineRef.current.engine.setWritable(writable); }, [engineRef, identity, writable]);
   useEffect(() => {
     let active = true;
     let owned: ReturnType<typeof createSupplierCatalogSync> | null = null;
@@ -94,6 +97,11 @@ export function SupplierCatalogProvider({ children }: { children: ReactNode }) {
       if (identity.current !== owner || engine.current?.identity !== owner) throw new Error('Tu sesión cambió. Vuelve a abrir el catálogo.');
       if (!writable || !writeAccess.current) throw new Error('Tu acceso actual es de consulta. No se guardó el cambio.');
       await engine.current.engine.enqueue(operation, scanDraftKey);
+    },
+    enqueueBatch: async (operations, scanDraftKey) => {
+      if (identity.current !== owner || engine.current?.identity !== owner) throw new Error('Tu sesión cambió. Vuelve a abrir el catálogo.');
+      if (!writable || !writeAccess.current) throw new Error('Tu acceso actual es de consulta. No se guardó el cambio.');
+      await engine.current.engine.enqueueBatch(operations, scanDraftKey);
     },
     refresh: async () => {
       if (identity.current !== owner) return;

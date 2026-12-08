@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 
-test('Mi catálogo conserva los artículos comerciales y reinicia formularios al cambiar empresa, sesión o rol', () => {
+test('Mi catálogo abre únicamente listas de proveedores y aísla formularios por empresa, sesión y rol', () => {
   let token = 'token-one', user = { id: 1, businessId: 10, role: 'admin' };
   let state: unknown[] = [], cursor = 0, identity = '', tree: any;
   const jsx = (type: unknown, props: unknown, key?: string) => ({ type, props, key });
@@ -28,17 +28,14 @@ test('Mi catálogo conserva los artículos comerciales y reinicia formularios al
   const nodes = (node: any): any[] => Array.isArray(node) ? node.flatMap(nodes) : node?.props ? [node, ...nodes(node.props.children)] : [];
   const render = () => { const root = exports.MyCatalogScreen(); if (root.key !== identity) { state = []; identity = root.key; }
     cursor = 0; tree = root.type(root.props); };
-  const tabs = () => nodes(tree).find(node => node.type === 'Tabs').props;
-  render(); assert.equal(tabs().value, 'suppliers');
-  assert.deepEqual(Array.from(tabs().options, (value: any) => value.label), ['Proveedores', 'Mis artículos']);
-  tabs().onChange('articles'); render();
-  assert.equal(tabs().value, 'articles');
-  assert.equal(nodes(tree).find(node => node.type === exports.SalesArticlesScreen).props.embedded, true);
+  const supplierWorkspace = () => nodes(tree).some(node => node.type === 'Suppliers');
+  render(); assert.equal(supplierWorkspace(), true);
+  assert.equal(nodes(tree).some(node => node.type === 'Tabs' || node.type === exports.SalesArticlesScreen), false);
   let previous = identity;
   user = { ...user, role: 'seller' }; render();
-  assert.notEqual(identity, previous); assert.equal(tabs().value, 'suppliers');
-  tabs().onChange('articles'); render(); previous = identity;
+  assert.notEqual(identity, previous); assert.equal(supplierWorkspace(), true);
+  previous = identity;
   user = { ...user, businessId: 20 }; render();
-  assert.notEqual(identity, previous); assert.equal(tabs().value, 'suppliers');
+  assert.notEqual(identity, previous); assert.equal(supplierWorkspace(), true);
   previous = identity; token = 'token-two'; render(); assert.notEqual(identity, previous);
 });

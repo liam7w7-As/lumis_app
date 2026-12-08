@@ -21,6 +21,7 @@ export interface SupplierCatalogImportProps {
   onClose(): void;
   onImport(items: SupplierCatalogItemInput[], source: { type: 'csv' | 'xlsx'; name: string }): Promise<void>;
   disabled?: boolean;
+  suspended?: boolean;
   existingItems?: readonly SupplierCatalogItem[];
 }
 type Choice = { kind: 'sheet' | 'header' } | { kind: 'field'; field: ImportField };
@@ -38,7 +39,7 @@ export function SupplierCatalogImport(props: SupplierCatalogImportProps) {
   return <ImportWizard key={props.catalog.id} {...props} catalog={props.catalog} />;
 }
 
-function ImportWizard({ visible, catalog, onClose, onImport, disabled = false }: SupplierCatalogImportProps & { catalog: SupplierCatalog }) {
+function ImportWizard({ visible, catalog, onClose, onImport, disabled = false, suspended = false }: SupplierCatalogImportProps & { catalog: SupplierCatalog }) {
   const { colors } = useTheme();
   const [workbook, setWorkbook] = useState<ImportWorkbook | null>(null);
   const [filename, setFilename] = useState('');
@@ -177,7 +178,7 @@ function ImportWizard({ visible, catalog, onClose, onImport, disabled = false }:
       : Array.from({ length: columnCount }, (_, index) => ({ label: columnLabel(index), index }));
 
   return <>
-    <FormModal visible={visible && !!catalog && !choice && !editing} title={drafts ? 'Revisar importación' : 'Importar catálogo'} onClose={close} icon="document-text-outline" scrollRef={scrollRef}
+    <FormModal visible={visible && !suspended && !!catalog && !choice && !editing} title={drafts ? 'Revisar importación' : 'Importar catálogo'} onClose={close} icon="document-text-outline" scrollRef={scrollRef}
       footer={drafts ? <>
         <PrimaryButton title={`Importar ${included} ${included === 1 ? 'artículo' : 'artículos'}`} onPress={importRows}
           loading={busy} disabled={disabled || !included || review.issues.length > 0} icon="download-outline" />

@@ -2,7 +2,7 @@ import { ApiError } from '../../lib/api';
 import type { ModuleTransport } from '../../receptionModule/client';
 import type { SupplierCatalogScanResult, SupplierCatalogScannedItem } from '../../../../api/src/contracts/supplierCatalogScan';
 
-export function createCatalogPageReader(transport: ModuleTransport, token: string, catalogId: string) {
+export function createCatalogPageReader(transport: ModuleTransport, token: string, catalogId: string | null) {
   return async (scanId: string, base64: string, signal: AbortSignal): Promise<SupplierCatalogScanResult['scan']> => {
     const { data } = await transport<SupplierCatalogScanResult>('/api/catalog/scan', {
       token, method: 'POST', body: { scanId, catalogId, base64 }, signal, timeoutMs: 85000,

@@ -22,6 +22,7 @@ import { feedback } from '../../lib/feedback';
 import { formatDate, formatMoney } from '../../lib/format';
 import { catalogSearchKey } from './catalogFormModel';
 import { SupplierCatalogEditor, SupplierEditor, SupplierItemEditor } from './SupplierCatalogForms';
+import { SupplierCatalogQuickImport } from './SupplierCatalogQuickImport';
 
 type Editor = { kind: 'supplier'; supplier?: CatalogSupplier }
   | { kind: 'catalog'; supplierId: string; catalog?: SupplierCatalog }
@@ -53,6 +54,9 @@ export function SupplierCatalogScreen() {
   const isAdmin = user?.role === 'admin';
   const [supplierId, setSupplierId] = useState<string | null>(null);
   const [catalogId, setCatalogId] = useState<string | null>(null);
+  const [browseSuppliers, setBrowseSuppliers] = useState(false);
+  const [quickImport, setQuickImport] = useState<'file' | 'scan' | null>(null);
+  const [catalogPicker, setCatalogPicker] = useState<'pricing' | 'export' | null>(null);
   const [search, setSearch] = useState('');
   const [editor, setEditor] = useState<Editor | null>(null);
   const [detail, setDetail] = useState<SupplierCatalogItem | null>(null);
@@ -69,6 +73,7 @@ export function SupplierCatalogScreen() {
   useLayoutEffect(() => { live.current = { identity, canManage, enqueue, snapshot }; coordinator.authorize(identity, canManage); }, [identity, canManage, enqueue, snapshot, coordinator]);
   useEffect(() => { alive.current = true; return () => { alive.current = false; coordinator.stop(); }; }, [coordinator]);
   const supplier = snapshot.suppliers.find(value => value.id === supplierId);
+  const supplierNames = useMemo(() => new Map(snapshot.suppliers.map(value => [value.id, value.name])), [snapshot.suppliers]);
   const catalog = snapshot.catalogs.find(value => value.id === catalogId && value.supplierId === supplierId);
   const catalogItems = useMemo(() => snapshot.items.filter(value => value.catalogId === catalog?.id), [snapshot.items, catalog?.id]);
   const term = catalogSearchKey(search);
@@ -87,9 +92,10 @@ export function SupplierCatalogScreen() {
   }, [snapshot.items]);
   const money = (value: number | null | undefined, currency = catalog?.currency || business?.moneda || 'Bs.') => value == null ? 'Sin precio' : formatMoney(value, currency);
   const chooseSupplier = (value: string) => { setSupplierId(value); setCatalogId(null); setSearch(''); };
-  const chooseCatalog = (value: string) => { setCatalogId(value); setSearch(''); };
+  const chooseCatalog = (value: string) => { const selected = snapshot.catalogs.find(item => item.id === value); if (!selected) return;
+    setSupplierId(selected.supplierId); setCatalogId(value); setSearch(''); };
   const back = () => {
-    if (catalog) setCatalogId(null); else { setSupplierId(null); setCatalogId(null); }
+    if (catalog && browseSuppliers) setCatalogId(null); else { setSupplierId(null); setCatalogId(null); setBrowseSuppliers(false); }
     setSearch('');
   };
   const saved = () => {
@@ -129,13 +135,23 @@ export function SupplierCatalogScreen() {
     } finally { confirming.current = false; }
   };
   const sourceLabel = (value: SupplierCatalog) => ({ manual: 'Registro manual', xlsx: 'Excel', csv: 'CSV', pdf: 'PDF', images: 'Imágenes' }[value.source]);
+  const openTool = (tool: 'pricing' | 'export') => {
+    if (catalog) { if (tool === 'pricing') setShowPricing(true); else setShowExport(true); return; }
+    if (!snapshot.catalogs.length) { feedback.warning('Tu primer catálogo', `Importa un archivo o lee un PDF para ${tool === 'pricing' ? 'ajustar sus precios' : 'exportarlo con el logo de tu empresa'}.`); return; }
+    setCatalogPicker(tool);
+  };
+  const toolButton = (label: string, icon: keyof typeof Ionicons.glyphMap, onPress: () => void, disabled = false) =>
+    <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled} onPress={onPress}
+      style={[styles.tool, { backgroundColor: colors.surface, borderColor: colors.border, opacity: disabled ? .5 : 1 }]}>
+      <Ionicons name={icon} size={25} color={colors.primary} /><Text style={[styles.actionText, { color: colors.text }]}>{label}</Text>
+    </Pressable>;
   const renderHeader = () => <View style={styles.head}>
     {(supplier || catalog) && <Pressable accessibilityRole="button" onPress={back} style={styles.breadcrumb}>
       <Ionicons name="arrow-back" size={19} color={colors.primary} />
-      <Text style={[styles.breadcrumbText, { color: colors.primary }]}>{catalog ? supplier?.name : 'Proveedores'}</Text>
+      <Text style={[styles.breadcrumbText, { color: colors.primary }]}>{catalog && browseSuppliers ? supplier?.name : 'Mis catálogos'}</Text>
     </Pressable>}
     <View style={styles.titleRow}>
-      <View style={styles.grow}><Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>{catalog?.name || supplier?.name || 'Tus proveedores'}</Text>
+      <View style={styles.grow}><Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>{catalog?.name || supplier?.name || (browseSuppliers ? 'Proveedores' : 'Tus catálogos')}</Text>
         <Text style={[styles.caption, { color: colors.muted }]}>{catalog ? `${catalog.currency} · ${sourceLabel(catalog)}${catalog.sourceName ? ` · ${catalog.sourceName}` : ''}`
           : supplier ? [supplier.contact, supplier.phone, supplier.email].filter(Boolean).join(' · ') || 'Catálogos de este proveedor'
             : 'Organiza las listas de productos que recibes de cada proveedor.'}</Text>
@@ -147,21 +163,21 @@ export function SupplierCatalogScreen() {
     {supplier?.notes && !catalog ? <Text style={[styles.notes, { color: colors.muted }]}>{supplier.notes}</Text> : null}
     {catalog && <Text style={[styles.caption, { color: colors.muted }]}>Revisión {catalog.listRevision ?? 0}{catalog.lastImportedAt ? ` · Importado ${Number.isFinite(Date.parse(catalog.lastImportedAt)) ? formatDate(catalog.lastImportedAt) : 'pendiente de sincronizar'}` : ''}</Text>}
     {readOnly && isAdmin && <Text style={[styles.caption, { color: colors.muted }]}>Acceso de consulta</Text>}
-    {canManage && <View style={styles.actions}>
+    <View style={styles.actions}>
+      {toolButton('Importar archivo', 'document-attach-outline', () => catalog ? setShowImport(true) : setQuickImport('file'), !canManage)}
+      {toolButton('Leer PDF o fotos', 'scan-outline', () => catalog ? setShowAiImport(true) : setQuickImport('scan'), !canManage)}
+    </View>
+    <View style={styles.actions}>
+      {toolButton('Precios', 'pricetags-outline', () => openTool('pricing'), !canManage)}
+      {toolButton('Exportar PDF', 'share-outline', () => openTool('export'))}
+    </View>
+    {!supplier && !catalog && <View style={styles.actions}>
+      <Pressable accessibilityRole="button" accessibilityLabel={browseSuppliers ? 'Ver catálogos guardados' : 'Ver proveedores'} style={styles.smallAction}
+        onPress={() => { setBrowseSuppliers(value => !value); setSearch(''); }}><Text style={{ color: colors.primary }}>{browseSuppliers ? 'Catálogos guardados' : 'Proveedores'}</Text></Pressable>
+    </View>}
+    {canManage && (catalog || supplier || browseSuppliers) && <View style={styles.actions}>
       <View style={styles.grow}><PrimaryButton style={styles.mainAction} title={catalog ? 'Añadir artículo' : supplier ? 'Nuevo catálogo' : 'Nuevo proveedor'} icon="add"
         onPress={() => setEditor(catalog ? { kind: 'item', catalog } : supplier ? { kind: 'catalog', supplierId: supplier.id } : { kind: 'supplier' })} /></View>
-      {catalog && <Pressable accessibilityRole="button" accessibilityLabel="Importar Excel o CSV" onPress={() => setShowImport(true)}
-        style={[styles.importButton, { borderColor: colors.primary }]}><Ionicons name="document-attach-outline" size={21} color={colors.primary} />
-        <Text style={[styles.actionText, { color: colors.primary }]}>Importar archivo</Text></Pressable>}
-    </View>}
-    {canManage && catalog && <Pressable accessibilityRole="button" accessibilityLabel="Leer PDF o fotos" onPress={() => setShowAiImport(true)}
-      style={[styles.aiImportButton, { borderColor: colors.primary }]}><Ionicons name="scan-outline" size={21} color={colors.primary} />
-      <Text style={[styles.actionText, { color: colors.primary }]}>Leer PDF o fotos</Text></Pressable>}
-    {catalog && <View style={styles.actions}>
-      {canManage && <Pressable accessibilityRole="button" accessibilityLabel="Precios del catálogo" onPress={() => setShowPricing(true)} style={[styles.importButton, { borderColor: colors.primary }]}>
-        <Ionicons name="pricetags-outline" size={20} color={colors.primary} /><Text style={[styles.actionText, { color: colors.primary }]}>Precios</Text></Pressable>}
-      <Pressable accessibilityRole="button" accessibilityLabel="Exportar catálogo en PDF" onPress={() => setShowExport(true)} style={[styles.importButton, { borderColor: colors.primary }]}>
-        <Ionicons name="share-outline" size={20} color={colors.primary} /><Text style={[styles.actionText, { color: colors.primary }]}>Exportar PDF</Text></Pressable>
     </View>}
     {(pendingCount > 0 || syncing || error) && <View style={[styles.sync, { backgroundColor: colors.surface, borderColor: error ? colors.error : colors.border }]}>
       {syncing ? <ActivityIndicator size="small" color={colors.primary} /> : <Ionicons name={error ? 'alert-circle-outline' : 'cloud-upload-outline'} size={21} color={error ? colors.error : colors.primary} />}
@@ -171,25 +187,26 @@ export function SupplierCatalogScreen() {
     </View>}
     <View style={[styles.search, { borderColor: colors.border, backgroundColor: colors.surface }]}>
       <Ionicons name="search-outline" size={20} color={colors.muted} />
-      <TextInput accessibilityLabel={catalog ? 'Buscar artículos del proveedor' : supplier ? 'Buscar catálogos' : 'Buscar proveedores'}
-        placeholder={catalog ? 'Nombre, código, marca…' : supplier ? 'Buscar catálogo' : 'Buscar proveedor'} placeholderTextColor={colors.muted}
+      <TextInput accessibilityLabel={catalog ? 'Buscar artículos del proveedor' : supplier || !browseSuppliers ? 'Buscar catálogos' : 'Buscar proveedores'}
+        placeholder={catalog ? 'Nombre, código, marca…' : supplier || !browseSuppliers ? 'Buscar catálogo o proveedor' : 'Buscar proveedor'} placeholderTextColor={colors.muted}
         value={search} onChangeText={setSearch} autoCorrect={false} style={[styles.searchInput, { color: colors.text }]} />
       {!!search && <Pressable accessibilityRole="button" accessibilityLabel="Limpiar búsqueda" onPress={() => setSearch('')} style={styles.smallAction}><Ionicons name="close-circle" size={20} color={colors.muted} /></Pressable>}
     </View>
     {catalog && <Pressable accessibilityRole="checkbox" accessibilityLabel="Mostrar no disponibles" accessibilityState={{ checked: showInactive }} onPress={() => setShowInactive(value => !value)} style={styles.filterInactive}>
       <Ionicons name={showInactive ? 'checkbox' : 'square-outline'} size={23} color={showInactive ? colors.primary : colors.muted} /><Text style={[styles.caption, { color: colors.muted }]}>Mostrar no disponibles</Text></Pressable>}
   </View>;
-  const records = catalog ? items : supplier ? catalogs : suppliers;
+  const homeCatalogs = snapshot.catalogs.filter(value => !term || catalogSearchKey([value.name, value.sourceName, supplierNames.get(value.supplierId)].join(' ')).includes(term));
+  const records = catalog ? items : supplier ? catalogs : browseSuppliers ? suppliers : homeCatalogs;
   return <View style={styles.screen}>
     <FlatList data={records as (CatalogSupplier | SupplierCatalog | SupplierCatalogItem)[]} keyExtractor={value => value.id}
       keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={styles.list}
       refreshControl={<RefreshControl refreshing={syncing && ready} onRefresh={() => { void refresh(); }} tintColor={colors.primary} colors={[colors.primary]} />}
       ListHeaderComponent={renderHeader()}
       ListEmptyComponent={!ready ? <ActivityIndicator accessibilityLabel="Abriendo catálogo de proveedores" style={styles.loading} size="large" color={colors.primary} />
-        : <Empty title={term ? 'Sin coincidencias' : catalog ? 'Añade tu primer artículo' : supplier ? 'Crea tu primer catálogo' : 'Tu próximo proveedor empieza aquí'}
+        : <Empty title={term ? 'Sin coincidencias' : catalog ? 'Añade tu primer artículo' : supplier ? 'Crea tu primer catálogo' : 'Importa tu primer catálogo'}
           message={term ? 'Prueba otro nombre o código.' : catalog ? canManage ? 'Registra artículos a mano o importa una lista Excel o CSV.' : 'Este catálogo todavía no tiene artículos.'
             : supplier ? canManage ? 'Crea una lista para organizar sus productos y precios.' : 'Este proveedor todavía no tiene catálogos.'
-              : canManage ? 'Guarda sus datos y reúne sus catálogos en un solo lugar.' : 'Los proveedores de tu empresa aparecerán aquí.'} />}
+              : canManage ? 'Empieza con un Excel, CSV, PDF o fotos. Al guardar podrás indicar el proveedor.' : 'Los catálogos compartidos aparecerán aquí.'} />}
       renderItem={({ item: record }) => {
         if (catalog) {
           const item = record as SupplierCatalogItem;
@@ -213,10 +230,19 @@ export function SupplierCatalogScreen() {
           <View style={styles.grow}><Text style={[styles.name, { color: colors.text }]}>{value.name}</Text>
             <Text style={[styles.caption, { color: colors.muted }]}>{isCatalog ? `${count} ${count === 1 ? 'artículo' : 'artículos'} · ${value.currency}`
               : `${count} ${count === 1 ? 'catálogo' : 'catálogos'}${value.contact ? ` · ${value.contact}` : ''}`}</Text>
+            {isCatalog && !supplier && <Text style={[styles.caption, { color: colors.muted }]}>{supplierNames.get(value.supplierId)}</Text>}
           </View><Ionicons name="chevron-forward" color={colors.muted} size={20} />
         </Pressable>;
       }} />
 
+    {quickImport && canManage && <SupplierCatalogQuickImport mode={quickImport} onClose={() => setQuickImport(null)}
+      onSaved={(newSupplierId, id) => { setSupplierId(newSupplierId); setCatalogId(id); setSearch(''); setQuickImport(null); saved(); }} />}
+    {catalogPicker && <FormModal visible title={catalogPicker === 'pricing' ? 'Precios de un catálogo' : 'Exportar un catálogo'} icon="albums-outline" onClose={() => setCatalogPicker(null)}>
+      {snapshot.catalogs.map(value => <Pressable key={value.id} accessibilityRole="button" accessibilityLabel={`Seleccionar catálogo ${value.name}`} style={styles.pendingRow}
+        onPress={() => { const action = catalogPicker; chooseCatalog(value.id); setCatalogPicker(null); if (action === 'pricing') setShowPricing(true); else setShowExport(true); }}>
+        <Text style={[styles.name, { color: colors.text }]}>{value.name}</Text><Text style={{ color: colors.muted }}>{supplierNames.get(value.supplierId)}</Text>
+      </Pressable>)}
+    </FormModal>}
     {editor?.kind === 'supplier' && <SupplierEditor supplier={editor.supplier} allowed={canManage} onClose={() => setEditor(null)}
       onSave={async (input, version) => { await submit({ id: createSupplierCatalogId(), kind: 'save-supplier', expectedVersion: version, supplier: input });
         if (alive.current) chooseSupplier(input.id); }} />}
@@ -266,6 +292,7 @@ const styles = StyleSheet.create({
   breadcrumbText: { fontFamily: 'Poppins-Medium', fontSize: 13, flexShrink: 1 },
   icon: { width: 44, minHeight: 44, borderRadius: 14, justifyContent: 'center', alignItems: 'center' },
   actions: { flexDirection: 'row', gap: 10, alignItems: 'stretch' }, mainAction: { minHeight: 56 },
+  tool: { flex: 1, minHeight: 86, borderWidth: 1, borderRadius: 20, justifyContent: 'center', alignItems: 'center', gap: 8, padding: 12 },
   importButton: { flex: 1, minHeight: 56, borderWidth: 1, borderRadius: 28, flexDirection: 'row',
     alignItems: 'center', justifyContent: 'center', gap: 5, padding: 10 }, actionText: { fontFamily: 'Poppins-SemiBold', fontSize: 12, textAlign: 'center' },
   aiImportButton: { minHeight: 52, borderWidth: 1, borderRadius: 28, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 8, padding: 12 },

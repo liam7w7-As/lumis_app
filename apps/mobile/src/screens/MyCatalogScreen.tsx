@@ -7,7 +7,6 @@ import { useAuth } from '../context/AuthContext';
 import { useBusiness } from '../context/BusinessContext';
 import { useTheme } from '../theme/ThemeContext';
 import { FormModal } from '../components/FormModal';
-import { SegmentedTabs } from '../components/SegmentedTabs';
 import { CollectionFooter } from '../components/CollectionFooter';
 import { SupplierCatalogScreen } from '../supplierCatalog/ui/SupplierCatalogScreen';
 import { usePagedCollection } from '../hooks/usePagedCollection';
@@ -24,7 +23,6 @@ export function MyCatalogScreen() {
 export function CatalogWorkspace() {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
-  const [tab, setTab] = useState<'suppliers' | 'articles'>('suppliers');
   const back = () => router.canGoBack() ? router.back() : router.replace('/dashboard');
   return <View style={[styles.screen, { backgroundColor: colors.background, paddingTop: insets.top + 8, paddingBottom: insets.bottom }]}>
     <View style={styles.header}>
@@ -34,9 +32,7 @@ export function CatalogWorkspace() {
       <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>Mi catálogo</Text>
       <View style={styles.iconButton} />
     </View>
-    <View style={styles.tabs}><SegmentedTabs fullWidth options={[{ key: 'suppliers', label: 'Proveedores' }, { key: 'articles', label: 'Mis artículos' }]}
-      value={tab} onChange={setTab} /></View>
-    {tab === 'suppliers' ? <SupplierCatalogScreen /> : <SalesArticlesScreen embedded />}
+    <SupplierCatalogScreen />
   </View>;
 }
 

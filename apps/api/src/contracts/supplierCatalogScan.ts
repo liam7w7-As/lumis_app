@@ -14,7 +14,7 @@ export interface SupplierCatalogScanPage {
   items: SupplierCatalogScannedItem[];
   warnings: string[];
 }
-export interface SupplierCatalogScanRequest { scanId: string; catalogId: string; base64: string }
+export interface SupplierCatalogScanRequest { scanId: string; catalogId?: string | null; base64: string }
 export interface SupplierCatalogScanResult {
   scan: { id: string; items: SupplierCatalogScannedItem[]; warnings: string[] };
 }
