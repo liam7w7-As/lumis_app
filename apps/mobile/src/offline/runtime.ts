@@ -1,9 +1,9 @@
 import { AppState } from 'react-native';
 import * as Network from 'expo-network';
-import { requestOnline, type User } from '../lib/api';
+import { requestOnline, type Product, type User } from '../lib/api';
 import { API_URL, IS_NOVALED } from '../lib/backend';
 import { warmDocumentImages } from '../lib/remoteImage';
-import { setOfflineGateway } from './bridge';
+import { getOfflineGateway, setOfflineGateway } from './bridge';
 import { createOfflineEngine } from './engine';
 import { openOfflineStore } from './sqliteStore';
 import type { Status } from './types';
@@ -17,6 +17,9 @@ export const offlineSnapshot = () => snapshot;
 export function subscribeOffline(fn: () => void) { listeners.add(fn); return () => { listeners.delete(fn); }; }
 export const offlineOperations = () => engine?.queue() ?? [];
 const hasConnection = (value: Network.NetworkState) => value.isConnected !== false && value.isInternetReachable !== false;
+export async function rememberAssistantProduct(token: string, product: Product) {
+    if (engine && engine === getOfflineGateway(token)) await engine.rememberProduct(product);
+}
 export async function retryOffline() {
     const current = engine;
     if (!current) return;

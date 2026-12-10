@@ -170,6 +170,7 @@ export function createOfflineEngine(io: IO) {
             for (const kind of kinds) {
                 if (io.connected && ((kind === 'quotes' && !io.user.permissions?.viewQuotes) || (kind === 'sales' && !io.user.permissions?.viewSales)))
                     continue;
+                const collectionRevision = revision;
                 let page = 1, last = 1, saleState = 'activa';
                 const seen = new Set<string>();
                 let complete = true;
@@ -229,9 +230,13 @@ export function createOfflineEngine(io: IO) {
                     return;
                 }
                 if (complete)
-                    await edit(() => { for (const key of Object.keys(state.records))
-                        if (key.startsWith(kind + '/') && !seen.has(key) && !hasPending(key) && !state.queue.some(op => JSON.stringify(op.body).includes(':' + key.split('/')[1])))
-                            delete state.records[key]; });
+                    await edit(() => {
+                        // A download started before a confirmed local write can omit its new record.
+                        if (collectionRevision !== revision) return;
+                        for (const key of Object.keys(state.records))
+                            if (key.startsWith(kind + '/') && !seen.has(key) && !hasPending(key) && !state.queue.some(op => JSON.stringify(op.body).includes(':' + key.split('/')[1])))
+                                delete state.records[key];
+                    });
             }
             if (active && online) {
                 const business = state.values['/api/business']?.business;
@@ -453,6 +458,13 @@ export function createOfflineEngine(io: IO) {
             await synchronize();
         },
         synchronize, refresh,
+        async rememberProduct(product: Data) {
+            await edit(() => {
+                const id = localIdFor(product.id, 'products');
+                const key = keyOf('products', id);
+                if (!hasPending(key)) state.records[key] = { data: normalize(product, 'products') };
+            }, true);
+        },
         async request(path: string, options: Request = {}) {
             const method = options.method ?? 'GET';
             if (onlineOnly(path) || path.startsWith('/api/tutorials') && method !== 'GET') {

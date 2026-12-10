@@ -1,6 +1,7 @@
 import { TutorialProvider } from '../src/tutorials/TutorialProvider';
 import { FeedbackDialogHost } from '../src/components/FeedbackDialog';
 import { StockSelectionHost } from '../src/components/StockSelectionHost';
+import { AssistantBetaHost } from '../src/components/AssistantBetaHost';
 import { OfflineStatus } from '../src/components/OfflineStatus';
 import { useEffect, useMemo } from 'react';
 import { StyleSheet, View } from 'react-native';
@@ -71,6 +72,7 @@ function ThemedNavigator() {
           <Stack.Screen name="dashboard" options={{ animation: reducedMotion ? 'none' : 'fade', animationDuration: 220 }} />
         </Stack>
         <OfflineStatus />
+        <AssistantBetaHost />
       </View>
     </NavigationThemeProvider>
   );

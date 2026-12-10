@@ -2161,3 +2161,5 @@ td {
     align-items: flex-start;
   }
 }
+
+.assistant-beta-toggle { display: flex; align-items: center; gap: 6px; font-size: 0.8rem; margin-top: 5px; }

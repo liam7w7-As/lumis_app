@@ -40,6 +40,7 @@ export interface Business {
   ownerName: string;
 }
 export interface BusinessUser {
+  assistantBeta?: boolean;
   id: number;
   name: string;
   username: string;

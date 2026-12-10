@@ -202,6 +202,19 @@ export function CompanyDialog({
     [actionError, setActionError] = useState(''),
     [confirmUser, setConfirmUser] = useState<number | null>(null),
     [version, setVersion] = useState(0);
+  const toggleAssistant = async (userId: number, enabled: boolean) => {
+    setBusy(true);
+    setActionError('');
+    try {
+      await api('/businesses/' + id + '/users/' + userId + '/assistant-beta', 'PATCH', { enabled });
+      reload();
+      notify(enabled ? 'Asistente beta activado' : 'Asistente beta desactivado');
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'No se pudo cambiar el acceso al asistente.');
+    } finally {
+      setBusy(false);
+    }
+  };
   const toggleUser = async () => {
     if (!data || confirmUser === null) return;
     const user = data.users.find((u) => u.id === confirmUser)!;
@@ -341,6 +354,12 @@ export function CompanyDialog({
                     <small>
                       @{u.username} · {u.role === 'admin' ? 'Administrador' : 'Vendedor'}
                     </small>
+                    <label className="assistant-beta-toggle">
+                      <input type="checkbox" checked={!!u.assistantBeta}
+                        disabled={busy || (!u.enabled && !u.assistantBeta)}
+                        onChange={(event) => void toggleAssistant(u.id, event.currentTarget.checked)} />
+                      Asistente beta
+                    </label>
                   </div>
                   <span
                     className={

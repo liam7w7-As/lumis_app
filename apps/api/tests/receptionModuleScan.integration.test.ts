@@ -262,4 +262,71 @@ test('el escaneo de Recepción integrada comparte cupos, reservas y sesiones con
     await db.query(sql); await db.query(sql);
     assert.equal(await usage(), 5);
   });
+
+  await t.test('el asistente exige acceso individual y guarda una sola vez por ficha', async () => {
+    await reset();
+    const prefix = '/api/assistant';
+    const scanId = randomUUID();
+    const read = (id: string, status = 200) => call(prefix + '/product-sheet', admin.token, 'POST', { scanId: id, base64: image }, status);
+    const save = (token: string, body: object, status = 200) => call(prefix + '/products', token, 'POST', body, status);
+    const { adminOrigin, cookieName, newSession, sessionHash } = await import('../src/lib/platformAuth');
+    const [operator] = await db.execute<ResultSetHeader>(
+      'INSERT INTO platform_admins(username,name,password_hash) VALUES (?,?,?)',
+      ['qa-beta-panel', 'QA Beta', passwordHash],
+    );
+    const sessionToken = newSession();
+    await db.execute('INSERT INTO platform_sessions(token_hash,admin_id,expires_at) VALUES (?,?,DATE_ADD(UTC_TIMESTAMP(),INTERVAL 1 HOUR))',
+      [sessionHash(sessionToken), operator.insertId]);
+    const toggle = async (company: number, user: number, enabled: boolean, status = 200, authenticated = true) => {
+      const response = await fetch(base + '/api/platform/businesses/' + company + '/users/' + user + '/assistant-beta', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Origin: adminOrigin(),
+          ...(authenticated ? { Cookie: cookieName() + '=' + sessionToken } : {}) },
+        body: JSON.stringify({ enabled }),
+      });
+      assert.equal(response.status, status, await response.text());
+    };
+    assert.equal((await call(prefix + '/access', admin.token)).enabled, false);
+    assert.equal((await read(scanId, 403)).code, 'ASSISTANT_DISABLED');
+    await toggle(businessA, admin.id, true, 401, false);
+    await toggle(businessB, admin.id, true, 404);
+    await toggle(businessA, admin.id, true);
+    await toggle(businessB, other.id, true);
+    assert.equal((await call(prefix + '/access', admin.token)).enabled, true);
+    assert.equal((await call(prefix + '/access', seller.token)).enabled, false);
+    receptionReader = async () => ({ ...sheet('Plafón de prueba'), salePrice: null, unitCost: 12 });
+    const before = receptionReads;
+    await read(scanId);
+    await read(scanId);
+    assert.equal(await usage(), 1);
+    assert.equal(receptionReads, before + 1);
+    await save(other.token, { scanId }, 404);
+    const review = await save(admin.token, { scanId });
+    assert.equal(review.state, 'review');
+    assert.equal(review.price, null, 'El costo no puede rellenar el precio de venta.');
+    const created = await save(admin.token, { scanId, price: 0 }, 201);
+    assert.equal(created.product.price, 0);
+    assert.equal(created.product.unit, 'Caja');
+    assert.match(created.product.description, /Peso: 0 kg/);
+    const list = await call('/api/products?search=' + encodeURIComponent(created.product.name), admin.token);
+    assert.deepEqual(list.products.map((row: RowDataPacket) => row.id), [created.product.id]);
+    assert.equal((await save(admin.token, { scanId, price: 10 })).product.id, created.product.id);
+    const duplicate = randomUUID();
+    receptionReader = async () => sheet(created.product.name);
+    await read(duplicate);
+    assert.equal((await save(admin.token, { scanId: duplicate })).candidates[0].id, created.product.id);
+
+    await reset(4);
+    const gate = waitReader('reception');
+    const running = read(randomUUID(), 403);
+    await gate.started;
+    try {
+      assert.equal((await quote(randomUUID(), 409)).code, 'SCAN_PENDING');
+      await toggle(businessA, admin.id, false);
+      assert.equal((await save(admin.token, { scanId: duplicate }, 403)).code, 'ASSISTANT_DISABLED');
+    } finally { gate.finish(); }
+    assert.equal((await running).code, 'ASSISTANT_DISABLED');
+    assert.equal(await usage(), 4);
+  });
+
 });

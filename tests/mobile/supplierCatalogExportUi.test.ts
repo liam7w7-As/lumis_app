@@ -8,7 +8,7 @@ import { buildSupplierCatalogExportHtml } from '../../apps/mobile/src/supplierCa
 import { documentBusiness } from '../../apps/mobile/src/lib/documentBusiness';
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
-function exporter() {
+function exporter(automation?: { authorize(): Promise<void>; logo?: string }) {
   let state: any[] = [], cleanup: (() => void)[] = [], cursor = 0, tree: any, currentKey: string | null = null, closed = 0;
   const prints: any[] = [], imageRequests: any[] = [], shares: any[] = [], notices: any[] = [];
   let printing: () => Promise<void> = async () => {};
@@ -16,7 +16,7 @@ function exporter() {
   const auth = { token: 'token-one', user: { id: 1, businessId: 1, role: 'seller' } };
   const business: any = { id: 1, nombre: 'Mi empresa actual', color_primario: '#ffff00', moneda: 'Bs.', logo_url: '/logo.png', sello_url: '/seal.png',
     email: null, telefono: null, website: null, redes_sociales: null, direccion: null, ciudad: null, nit: null, terminos_default: null };
-  const images = { logo: null, sello: null, firma: null, facebook: null, instagram: null, tiktok: null, linkedin: null, web: null, map: null, warnings: [] };
+  const images = { logo: automation?.logo ?? null, sello: null, firma: null, facebook: null, instagram: null, tiktok: null, linkedin: null, web: null, map: null, warnings: [] };
   const fonts = { regular: null, medium: null, semibold: null, bold: null };
   const prepared = { uri: 'file:///cache/exact-pdf.pdf', fileName: 'same.pdf', base64: 'same-pdf-content' };
   const jsx = (type: any, props: any, key: string) => {
@@ -32,7 +32,7 @@ function exporter() {
       useRef(initial: any) { const index = cursor++; if (!(index in state)) state[index] = { current: initial }; return state[index]; },
       useLayoutEffect(effect: () => void, deps: unknown[]) { const index = cursor++, previous = state[index] as unknown[] | undefined;
         if (!previous || deps.some((value, at) => !Object.is(value, previous[at]))) { state[index] = deps; effect(); } },
-      useMemo: (fn: () => unknown) => fn(), useEffect(fn: () => void | (() => void)) { const index = cursor++; if (index in state) return; state[index] = true; const stop = fn(); if (stop) cleanup.push(stop); } },
+      useCallback: (fn: unknown) => fn, useMemo: (fn: () => unknown) => fn(), useEffect(fn: () => void | (() => void)) { const index = cursor++; if (index in state) return; state[index] = true; const stop = fn(); if (stop) cleanup.push(stop); } },
     'react/jsx-runtime': { jsx, jsxs: jsx },
     'react-native': { ActivityIndicator: 'ActivityIndicator', Pressable: 'Pressable', Switch: 'Switch', Text: 'Text', TextInput: 'TextInput', View: 'View', StyleSheet: { hairlineWidth: 1, create: (value: any) => value } },
     '@expo/vector-icons/Ionicons': { default: 'Icon', __esModule: true },
@@ -51,9 +51,9 @@ function exporter() {
   const code = ts.transpileModule(readFileSync(new URL('../../apps/mobile/src/supplierCatalog/export/SupplierCatalogExport.tsx', import.meta.url), 'utf8'),
     { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports: any = {};
-  runInNewContext(code, { exports, Error, require: (name: string) => { assert.ok(name in modules, name); return modules[name]; } });
+  runInNewContext(code, { exports, Error, setTimeout, clearTimeout, require: (name: string) => { assert.ok(name in modules, name); return modules[name]; } });
   const item = { catalogId: 'cat', sku: '0001', name: 'Producto', unit: 'Unidad', description: '', brand: '', origin: '', supplierPrice: 91234567.89 };
-  const props: any = { visible: true, catalog: { id: 'cat', name: 'PRIVATE_SUPPLIER_SOURCE', sourceName: 'PRIVATE_FILE_SOURCE', currency: 'Bs.', version: 1 },
+  const props: any = { automatic: !!automation, authorize: automation?.authorize, visible: true, catalog: { id: 'cat', name: 'PRIVATE_SUPPLIER_SOURCE', sourceName: 'PRIVATE_FILE_SOURCE', currency: 'Bs.', version: 1 },
     items: [{ ...item, id: 'zero', salePrice: 0 }, { ...item, id: 'sale', salePrice: 10 }, { ...item, id: 'empty', salePrice: null }, { ...item, id: 'inactive', active: false, salePrice: 50 }], onClose: () => { closed++; } };
   const nodes = (node: any): any[] => Array.isArray(node) ? node.flatMap(nodes) : node?.props
     ? ['FormModal', 'AppModal'].includes(node.type) && !node.props.visible ? [] : [node, ...nodes(node.props.children), ...nodes(node.props.footer)] : [];
@@ -61,7 +61,7 @@ function exporter() {
   const render = () => { cursor = 0; tree = exports.SupplierCatalogExport(props); };
   const button = (title: string) => { const value = nodes(tree).find(node => node.type === 'PrimaryButton' ? node.props.title === title : node.type === 'Pressable' && text(node).trim() === title); assert.ok(value, title); return value.props; };
   render();
-  return { props, auth, business, prints, imageRequests, shares, notices, prepared, render, button, nodes: () => nodes(tree), closed: () => closed,
+  return { props, auth, business, images, prints, imageRequests, shares, notices, prepared, render, button, nodes: () => nodes(tree), closed: () => closed,
     press(title: string) { const result = button(title).onPress(); render(); return Promise.resolve(result).then(settle).then(() => { render(); }); },
     printing(fn: typeof printing) { printing = fn; }, availability(fn: typeof availability) { availability = fn; }, unmount() { cleanup.forEach(fn => fn()); } };
 }
@@ -107,4 +107,33 @@ test('página o búsqueda reinicia el scroll de artículos; seleccionar y cambia
   screen.nodes().find(node => node.props.accessibilityLabel === 'Título del catálogo').props.onChangeText('Título nuevo'); screen.render();
   assert.equal(scrolls.length, 1);
   screen.nodes().find(node => node.props.accessibilityLabel === 'Buscar artículos del catálogo').props.onChangeText('Producto 1'); screen.render(); assert.equal(scrolls.length, 2);
+});
+
+test('el asistente genera un PDF público por sí solo y permite reintentar la carga del logo', async () => {
+  let checks = 0;
+  const screen = exporter({ authorize: async () => { checks++; } });
+  await new Promise(resolve => setTimeout(resolve, 15));
+  screen.render();
+  assert.equal(screen.prints.length, 0);
+  assert.equal(screen.notices.length, 1);
+  const retry = screen.nodes().find(node => node.type === 'NoticeCard');
+  assert.equal(retry.props.action, 'Reintentar PDF');
+  screen.images.logo = 'data:image/png;base64,iVBORw0KGgo=';
+  retry.props.onPress();
+  await settle();
+  screen.render();
+  assert.equal(screen.prints.length, 1);
+  assert.match(screen.prints[0].html, /Consultar precio/);
+  assert.match(screen.prints[0].html, /class="logo"/);
+  for (const privateValue of ['PRIVATE_SUPPLIER_SOURCE', 'PRIVATE_FILE_SOURCE', '91234567.89']) {
+    assert.equal(screen.prints[0].html.includes(privateValue), false);
+  }
+  assert.equal(screen.nodes().find(node => node.type === 'PdfViewer').props.pdf, screen.prepared);
+  screen.props.catalog = { ...screen.props.catalog, version: 2 };
+  screen.render();
+  assert.equal(screen.nodes().find(node => node.type === 'PdfViewer').props.pdf, screen.prepared);
+  await screen.press('Compartir');
+  assert.equal(screen.shares[0].uri, screen.prepared.uri);
+  assert.equal(checks, 3);
+  screen.unmount();
 });

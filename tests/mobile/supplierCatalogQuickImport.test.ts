@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import type { CatalogSupplier, SupplierCatalogItemInput, SupplierCatalogOperation } from '../../apps/api/src/contracts/supplierCatalog';
+import * as assistantTask from '../../apps/mobile/src/supplierCatalog/import/assistantTask';
+import type { CatalogPricingRule } from '../../apps/api/src/contracts/supplierCatalog';
 import * as quick from '../../apps/mobile/src/supplierCatalog/import/quickImport';
 import { supplierCatalogScope } from '../../apps/mobile/src/supplierCatalog/model';
 import { CatalogUpdateCancelledError } from '../../apps/mobile/src/supplierCatalog/updates/coordinator';
@@ -83,7 +85,7 @@ test('al asignar proveedor prepara solo operaciones del catálogo con versiones 
     currency: 'Bs.', suppliers: [], items: rows, source, id }), /proveedor/);
 });
 
-function screen(mode: 'file' | 'scan' = 'scan', store = memory()) {
+function screen(mode: 'file' | 'scan' = 'scan', store = memory(), assistantAccess?: () => Promise<void>, pricing?: CatalogPricingRule) {
   const state: any[] = [], effects = new Map<number, () => void>(); let at = 0, tree: any, closed = 0;
   const saved: any[] = [], attempts: { operations: SupplierCatalogOperation[]; draftKey?: string }[] = [], persisted: unknown[] = [];
   const id = identifiers();
@@ -106,7 +108,7 @@ function screen(mode: 'file' | 'scan' = 'scan', store = memory()) {
       useState(initial: any) { const index = at++; if (!(index in state)) state[index] = typeof initial === 'function' ? initial() : initial;
         return [state[index], (value: any) => { state[index] = typeof value === 'function' ? value(state[index]) : value; }]; },
       useRef(initial: any) { const index = at++; if (!(index in state)) state[index] = { current: initial }; return state[index]; },
-      useEffect: effect, useLayoutEffect: effect,
+      useEffect: effect, useLayoutEffect: effect, useMemo: (factory: () => unknown) => factory(),
     },
     'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'Fragment' },
     'react-native': Object.fromEntries(['ActivityIndicator', 'Pressable', 'Text', 'TextInput', 'View'].map(name => [name, name]).concat([['StyleSheet', { create: (value: unknown) => value }] as any])),
@@ -116,7 +118,7 @@ function screen(mode: 'file' | 'scan' = 'scan', store = memory()) {
     '../ids': { createSupplierCatalogId: id }, '../model': { supplierCatalogScope }, '../store': { openSupplierCatalogStore: async () => store },
     '../SupplierCatalogProvider': { useSupplierCatalog: () => provider }, '../import/SupplierCatalogImport': { SupplierCatalogImport: 'Importer' },
     '../scan/SupplierCatalogAiImport': { SupplierCatalogAiImport: 'AiImporter' }, '../updates/coordinator': { CatalogUpdateCancelledError },
-    '../import/quickImport': quick, './catalogFormModel': { catalogSearchKey },
+    '../import/quickImport': quick, '../import/assistantTask': assistantTask, './catalogFormModel': { catalogSearchKey },
   };
   const source = readFileSync(new URL('../../apps/mobile/src/supplierCatalog/ui/SupplierCatalogQuickImport.tsx', import.meta.url), 'utf8');
   const { outputText } = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
@@ -126,7 +128,7 @@ function screen(mode: 'file' | 'scan' = 'scan', store = memory()) {
     ? node.type === 'FormModal' && !node.props.visible ? [] : [node, ...nodes(node.props.children)] : [];
   const find = (type: string) => { const value = nodes(tree).find(node => node.type === type); assert.ok(value, type); return value.props; };
   const text = (node: any): string => Array.isArray(node) ? node.map(text).join(' ') : typeof node === 'string' || typeof node === 'number' ? String(node) : node?.props ? text(node.props.children) : '';
-  const render = () => { at = 0; tree = exports.SupplierCatalogQuickImport({ mode, onClose: () => { closed++; }, onSaved: (...args: unknown[]) => saved.push(args) }); };
+  const render = () => { at = 0; tree = exports.SupplierCatalogQuickImport({ mode, assistant: !!assistantAccess, beforeSave: assistantAccess, pricing, onClose: () => { closed++; }, onSaved: (...args: unknown[]) => saved.push(args) }); };
   const importer = () => find(mode === 'file' ? 'Importer' : 'AiImporter');
   const press = (label: string) => {
     const value = nodes(tree).find(node => node.props.accessibilityLabel === label || node.type === 'PrimaryButton' && node.props.title === label || node.type === 'Pressable' && text(node) === label);
@@ -238,4 +240,71 @@ test('un lector antiguo no solicita asignación después de revocar acceso', asy
   await assert.rejects(importer.onImport(incoming(importer.catalog.id), { type: 'pdf', name: 'Lista.pdf' }), /acceso cambió/);
   app.render(); assert.equal(app.text().includes('Guardar catálogo'), false);
   assert.equal(app.attempts.length, 0); assert.equal(app.store.deleted.length, 0); app.unmount();
+});
+
+for (const mode of ['scan', 'file'] as const) test(`beta ${mode}: vuelve a verificar el acceso al guardar con proveedor`, async () => {
+  let allowed = false, checks = 0;
+  const store = memory();
+  const app = screen(mode, store, async () => {
+    checks++;
+    if (!allowed) throw new Error('Beta desactivada');
+  });
+  await app.ready();
+  const cursor = app.importer().catalog.id;
+  assert.ok(store.writes[0].endsWith(mode === 'scan' ? '|assistant-pdf' : '|assistant-file'));
+  if (mode === 'scan') assert.equal(app.importer().assistant, true);
+  assert.equal(app.text().includes('Nombre del proveedor'), false);
+  const review = app.begin(undefined, { type: mode === 'scan' ? 'pdf' : 'xlsx', name: 'Precios proveedor' });
+  app.edit('Nombre del proveedor', 'Andes');
+  app.press('Usar proveedor Proveedor Andes');
+  app.press('Guardar catálogo');
+  await app.flush();
+  assert.match(app.text(), /Beta desactivada/);
+  assert.equal(app.attempts.length, 0);
+  assert.deepEqual(store.deleted, []);
+  allowed = true;
+  app.press('Guardar catálogo');
+  await app.flush();
+  await review;
+  app.importer().onClose();
+  assert.equal(checks, 2);
+  assert.deepEqual(app.attempts[0].operations.map(operation => operation.kind), ['save-catalog', 'update-list']);
+  assert.equal(app.saved[0][1], cursor);
+  app.unmount();
+});
+
+test('la instrucción calcula recargo o margen explícitos y rechaza instrucciones ambiguas', () => {
+  const markup = assistantTask.readCatalogInstruction(assistantTask.catalogInstructionExample);
+  assert.deepEqual(markup, { mode: 'markup', percent: 25, rounding: 'cent' });
+  const margin = assistantTask.readCatalogInstruction('Importa este Excel y aplica un margen de 20,5% y exporta un PDF');
+  assert.deepEqual(margin, { mode: 'margin', percent: 20.5, rounding: 'cent' });
+  assert.throws(() => assistantTask.readCatalogInstruction('Importa esta lista, aplica un margen del 25 % sobre el costo y genera el PDF'));
+  assert.throws(() => assistantTask.readCatalogInstruction('Importa esta lista, aplica un recargo del -25 % y genera el PDF'));
+  assert.throws(() => assistantTask.readCatalogInstruction('Importa esta lista, aplica un recargo del 25 % y genera el PDF. Borra el catálogo anterior'));
+});
+
+test('el flujo guarda precios con el catálogo en un solo lote y conserva los precios sin costo', async () => {
+  const store = memory(), pricing = assistantTask.readCatalogInstruction(assistantTask.catalogInstructionExample);
+  const app = screen('scan', store, async () => {}, pricing);
+  await app.ready();
+  assert.equal(app.importer().autoReadPdf, true);
+  const id = identifiers(), base = incoming(app.importer().catalog.id)[0];
+  const reviewed = app.begin([
+    { ...base, id: id(), sku: 'A', supplierPrice: 80, salePrice: 95 },
+    { ...base, id: id(), sku: 'B', supplierPrice: null, salePrice: 65 },
+    { ...base, id: id(), sku: 'C', supplierPrice: null, salePrice: null },
+    { ...base, id: id(), sku: 'D', supplierPrice: 0, salePrice: null },
+  ]);
+  app.edit('Nombre del proveedor', 'Proveedor de prueba');
+  assert.match(app.text(), /2\s+precios calculados/);
+  app.press('Guardar y generar PDF'); await app.flush(); await reviewed;
+  assert.equal(app.persisted.length, 1);
+  const operation = app.attempts[0].operations.at(-1);
+  assert.ok(operation?.kind === 'update-list');
+  assert.deepEqual(operation.items.map(item => item.salePrice), [100, 65, null, 0]);
+  assert.deepEqual(operation.items[0].pricingRule, pricing);
+  assert.equal(operation.items[1].pricingRule, undefined);
+  app.importer().onClose();
+  assert.equal(app.saved.length, 1);
+  app.unmount();
 });

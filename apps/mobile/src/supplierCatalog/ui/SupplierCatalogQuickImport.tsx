@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import type { SupplierCatalogItemInput } from '../../../../api/src/contracts/supplierCatalog';
+import type { CatalogPricingRule, SupplierCatalogItemInput } from '../../../../api/src/contracts/supplierCatalog';
 import { useAuth } from '../../context/AuthContext';
 import { useBusiness } from '../../context/BusinessContext';
 import { useTheme } from '../../theme/ThemeContext';
@@ -16,18 +16,19 @@ import { SupplierCatalogImport } from '../import/SupplierCatalogImport';
 import { SupplierCatalogAiImport } from '../scan/SupplierCatalogAiImport';
 import { CatalogUpdateCancelledError } from '../updates/coordinator';
 import { openQuickImportCursor, quickImportCatalog, quickImportKey, quickImportOperations, type QuickImportCursor, type QuickImportSource } from '../import/quickImport';
+import { prepareAssistantCatalogPrices } from '../import/assistantTask';
 import { catalogSearchKey } from './catalogFormModel';
 
 type Review = { items: SupplierCatalogItemInput[]; source: QuickImportSource; draftKey?: string };
 type QuickImportProps = {
-  mode: 'file' | 'scan'; onClose(): void; onSaved(supplierId: string, catalogId: string): void;
+  mode: 'file' | 'scan'; assistant?: boolean; pricing?: CatalogPricingRule; beforeSave?(): Promise<void>; onClose(): void; onSaved(supplierId: string, catalogId: string): void;
 };
 export function SupplierCatalogQuickImport(props: QuickImportProps) {
   const { token, user } = useAuth();
   if (!token || !user || user.role !== 'admin') return null;
   return <QuickImportSession key={[token, user.businessId, user.id, user.role].join(':')} {...props} token={token} user={user} />;
 }
-function QuickImportSession({ mode, onClose, onSaved, token, user }: QuickImportProps & { token: string; user: User }) {
+function QuickImportSession({ mode, assistant = false, pricing, beforeSave, onClose, onSaved, token, user }: QuickImportProps & { token: string; user: User }) {
   const { business } = useBusiness();
   const state = useSupplierCatalog();
   const { colors } = useTheme();
@@ -42,21 +43,27 @@ function QuickImportSession({ mode, onClose, onSaved, token, user }: QuickImport
   const [attempt, setAttempt] = useState(0), [review, setReview] = useState<Review | null>(null);
   const [supplierId, setSupplierId] = useState<string | null>(null), [supplierName, setSupplierName] = useState('');
   const [name, setName] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  const cursorMode = assistant ? (mode === 'file' ? 'assistant-file' : 'assistant-pdf') : mode;
   const currency = business?.moneda || 'Bs.';
   useEffect(() => {
     alive.current = true;
     let active = true;
     void openSupplierCatalogStore().then(store => openQuickImportCursor(store, scope,
-      () => current.current.state.snapshot.catalogs.map(item => item.id), createSupplierCatalogId, mode))
+      () => current.current.state.snapshot.catalogs.map(item => item.id), createSupplierCatalogId, cursorMode))
       .then(value => { if (active) { setCursor(value); setError(''); } })
       .catch(problem => { if (active) setError(problem instanceof Error ? problem.message : 'No se pudo abrir la importación.'); });
     return () => { active = false; alive.current = false; pending.current?.reject(new CatalogUpdateCancelledError('La importación se cerró.')); pending.current = null; };
-  }, [scope, mode, attempt]);
+  }, [scope, cursorMode, attempt]);
   const cancelAssignment = () => {
     if (locked.current) return;
     pending.current?.reject(new CatalogUpdateCancelledError('Vuelve a revisar los artículos.'));
     pending.current = null; setReview(null); setError('');
   };
+  const pricedReview = useMemo(() => {
+    if (!pricing || !review) return null;
+    try { return { result: prepareAssistantCatalogPrices(review.items, pricing), error: '' }; }
+    catch (problem) { return { result: null, error: problem instanceof Error ? problem.message : 'Revisa los precios.' }; }
+  }, [pricing, review]);
   const requestAssignment = (items: SupplierCatalogItemInput[], source: QuickImportSource, draftKey?: string) => new Promise<void>((resolve, reject) => {
     if (!alive.current || !current.current.state.canManage || current.current.identity !== identity || pending.current) {
       reject(new CatalogUpdateCancelledError('Tu acceso cambió.')); return;
@@ -70,15 +77,17 @@ function QuickImportSession({ mode, onClose, onSaved, token, user }: QuickImport
     else onClose();
   };
   const save = async () => {
-    if (!cursor || !review || !pending.current || locked.current || !current.current.state.canManage || current.current.identity !== identity) return;
+    if (!cursor || !review || !pending.current || locked.current || !current.current.state.canManage || current.current.identity !== identity || pricedReview?.error) return;
     locked.current = true; setBusy(true); setError('');
     try {
+      if (beforeSave) await beforeSave();
+      if (!alive.current || !current.current.state.canManage || current.current.identity !== identity) return;
       const operations = quickImportOperations({ cursor, supplierId, supplierName, name, currency, suppliers: current.current.state.snapshot.suppliers,
-        items: review.items, source: review.source, id: createSupplierCatalogId });
+        items: pricedReview?.result?.items ?? review.items, source: review.source, id: createSupplierCatalogId });
       await current.current.state.enqueueBatch(operations, review.draftKey);
       if (!alive.current || current.current.identity !== identity) return;
       // The catalog ID itself makes recovery safe if clearing this pointer fails after saving.
-      await openSupplierCatalogStore().then(store => store.deleteDraft(quickImportKey(scope, mode))).catch(() => {});
+      await openSupplierCatalogStore().then(store => store.deleteDraft(quickImportKey(scope, cursorMode))).catch(() => {});
       if (!alive.current || current.current.identity !== identity) return;
       completed.current = { supplierId: supplierId ?? cursor.supplierId, catalogId: cursor.id };
       const waiting = pending.current; pending.current = null; setReview(null); waiting?.resolve();
@@ -92,8 +101,8 @@ function QuickImportSession({ mode, onClose, onSaved, token, user }: QuickImport
       {error ? <><Text style={{ color: colors.error }}>{error}</Text><PrimaryButton title="Reintentar" onPress={() => setAttempt(value => value + 1)} /></>
         : <ActivityIndicator color={colors.primary} />}
     </FormModal>}
-    {catalog && (mode === 'file' ? <SupplierCatalogImport visible catalog={catalog} suspended={!!review} disabled={!state.canManage}
-      onClose={close} onImport={requestAssignment} /> : <SupplierCatalogAiImport visible unassigned catalog={catalog} suspended={!!review}
+    {catalog && (mode === 'file' ? <SupplierCatalogImport visible assistant={assistant} catalog={catalog} suspended={!!review} disabled={!state.canManage}
+      onClose={close} onImport={requestAssignment} /> : <SupplierCatalogAiImport visible unassigned assistant={assistant} autoReadPdf={!!pricing} catalog={catalog} suspended={!!review}
       disabled={!state.canManage} onClose={close} onImport={requestAssignment} />)}
     <FormModal visible={!!review} title="Guardar catálogo" icon="albums-outline" onClose={cancelAssignment}>
       <Text style={[styles.caption, { color: colors.muted }]}>{review?.items.length} artículos revisados · {review?.source.name}</Text>
@@ -104,8 +113,14 @@ function QuickImportSession({ mode, onClose, onSaved, token, user }: QuickImport
         <Text style={{ color: colors.primary }}>{supplier.name}</Text><Text style={[styles.caption, { color: colors.muted }]}>Usar proveedor registrado</Text></Pressable>)}</View>}
       <View style={styles.field}><Text style={{ color: colors.muted }}>Nombre del catálogo</Text><TextInput accessibilityLabel="Nombre del catálogo importado" value={name}
         onChangeText={setName} editable={!busy} maxLength={150} style={[styles.input, { color: colors.text, borderColor: colors.border }]} /></View>
+      {pricedReview?.result && pricing && <Text style={[styles.caption, { color: colors.muted }]}>
+        {pricing.mode === 'markup' ? 'Recargo' : 'Margen'} del {pricing.percent} % · {pricedReview.result.calculated} precios calculados.
+        {pricedReview.result.missingCost ? ' Los artículos sin costo conservan su precio de venta.' : ''}
+        {pricedReview.result.unpriced ? ' Los que no tienen precio saldrán como «Consultar precio».' : ''}
+      </Text>}
+      {!!pricedReview?.error && <Text accessibilityRole="alert" style={{ color: colors.error }}>{pricedReview.error}</Text>}
       {!!error && <Text accessibilityRole="alert" style={{ color: colors.error }}>{error}</Text>}
-      <PrimaryButton title={busy ? 'Guardando…' : 'Guardar catálogo'} disabled={busy || !state.canManage} onPress={() => { void save(); }} />
+      <PrimaryButton title={busy ? 'Guardando…' : pricing ? 'Guardar y generar PDF' : 'Guardar catálogo'} disabled={busy || !state.canManage || !!pricedReview?.error} onPress={() => { void save(); }} />
       <Pressable accessibilityRole="button" disabled={busy} onPress={cancelAssignment} style={styles.back}><Text style={{ color: colors.primary }}>Volver a la revisión</Text></Pressable>
     </FormModal>
   </>;

@@ -14,7 +14,7 @@ const pageStatus: Record<CatalogScanPage['status'], string> = { queued: 'Lista p
 
 /** Persistence and requests belong to the reader; this view reviews its current draft. */
 export function CatalogScanReview(props: CatalogScanReviewProps) {
-  const { visible, title, pages, rows, issues, ready, busy, reading, canRead, canSave, disabled, statusText, error, quotaText,
+  const { visible, pdfOnly = false, title, pages, rows, issues, ready, busy, reading, canRead, canSave, disabled, statusText, error, quotaText,
     onPdf, onImages, onRead, onRetry, onRemove, onToggle, onEdit, onSave, onClose, onDiscard, onCancel, hasDraft, recovery = false, onRecover } = props;
   const { colors } = useTheme();
   const [rowPage, setRowPage] = useState(0), [sheetPage, setSheetPage] = useState(0);
@@ -79,7 +79,7 @@ export function CatalogScanReview(props: CatalogScanReviewProps) {
       style={[styles.outlineButton, { borderColor: colors.primary }]}><Ionicons name="pause-outline" size={20} color={colors.primary} /><Text style={[styles.actionText, { color: colors.primary }]}>Pausar lectura</Text></Pressable>
       : !!pages.length && <Pressable accessibilityRole="button" accessibilityLabel="Leer páginas" disabled={locked || !canRead} onPress={() => { if (!locked && canRead) onRead(); }}
         style={[styles.outlineButton, { borderColor: colors.primary, opacity: locked || !canRead ? 0.4 : 1 }]}><Ionicons name="sparkles-outline" size={20} color={colors.primary} /><Text style={[styles.actionText, { color: colors.primary }]}>Leer páginas</Text></Pressable>}
-    <PrimaryButton title="Guardar artículos" icon="checkmark" disabled={locked || !canSave} onPress={() => { if (!locked && canSave) onSave(); }} />
+    <PrimaryButton title={pdfOnly ? 'Elegir proveedor' : 'Guardar artículos'} icon="checkmark" disabled={locked || !canSave} onPress={() => { if (!locked && canSave) onSave(); }} />
     {!!(hasDraft || recovery || pages.length || rows.length) && !reading && <Pressable accessibilityRole="button" accessibilityLabel="Descartar borrador de escaneo" disabled={!canDiscard}
       onPress={discard} style={styles.discard}><Text style={[styles.caption, { color: canDiscard ? colors.error : colors.muted }]}>Descartar borrador</Text></Pressable>}
   </>;
@@ -98,6 +98,7 @@ export function CatalogScanReview(props: CatalogScanReviewProps) {
         <Ionicons name="refresh-outline" size={20} color={colors.primary} /><Text style={[styles.actionText, { color: colors.primary }]}>Reintentar abrir el borrador</Text></Pressable>}
       <View style={styles.sources}>
         {([['PDF', 'document-text-outline', onPdf], ['Galería', 'images-outline', () => onImages('library')], ['Cámara', 'camera-outline', () => onImages('camera')]] as [string, keyof typeof Ionicons.glyphMap, () => void][])
+          .filter(([label]) => !pdfOnly || label === 'PDF')
           .map(([label, icon, action]) => <Pressable key={label} accessibilityRole="button" accessibilityLabel={`Añadir ${label}`} disabled={locked} onPress={() => { if (!locked) action(); }}
             style={[styles.source, { borderColor: colors.primary, backgroundColor: colors.primary + '0d', opacity: locked ? 0.4 : 1 }]}>
             <Ionicons name={icon} size={23} color={colors.primary} /><Text style={[styles.actionText, { color: colors.primary }]}>{label}</Text></Pressable>)}

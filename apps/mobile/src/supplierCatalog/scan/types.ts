@@ -25,6 +25,7 @@ export const CATALOG_SCAN_MAX_PAGES = 50;
 
 export interface CatalogScanReviewProps {
   visible: boolean;
+  pdfOnly?: boolean;
   title: string;
   pages: CatalogScanPage[];
   rows: CatalogScanRow[];

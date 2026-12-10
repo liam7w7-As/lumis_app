@@ -207,7 +207,7 @@ platformRouter.get('/businesses/:id', async (req, res, next) => {
     );
     if (!rows[0]) throw notFound('Empresa no encontrada');
     const [users] = await pool.query<RowDataPacket[]>(
-      "SELECT id,name,username,email,role,enabled FROM users WHERE business_id=? ORDER BY (role='admin') DESC,id",
+      "SELECT id,name,username,email,role,enabled,assistant_beta FROM users WHERE business_id=? ORDER BY (role='admin') DESC,id",
       [id],
     );
     const license = await licenseSnapshot(id);
@@ -219,7 +219,7 @@ platformRouter.get('/businesses/:id', async (req, res, next) => {
     res.json({
       business: rows[0],
       license,
-      users: users.map((u) => ({ ...u, enabled: !!u.enabled, hasSeat: seats.includes(u.id) })),
+      users: users.map((u) => ({ ...u, enabled: !!u.enabled, assistantBeta: !!u.assistant_beta, hasSeat: seats.includes(u.id) })),
     });
   } catch (err) {
     next(err);
@@ -316,6 +316,19 @@ platformRouter.patch('/businesses/:id/users/:userId', async (req: PlatformReques
   } finally {
     conn.release();
   }
+});
+platformRouter.patch('/businesses/:id/users/:userId/assistant-beta', async (req: PlatformRequest, res, next) => {
+  try {
+    const businessId = idOf(req.params.id);
+    const userId = idOf(req.params.userId);
+    const { enabled } = z.object({ enabled: z.boolean() }).strict().parse(req.body);
+    const [result] = await pool.execute<import('mysql2/promise').ResultSetHeader>(
+      'UPDATE users SET assistant_beta=? WHERE business_id=? AND id=? AND (enabled=1 OR ?=0)',
+      [Number(enabled), businessId, userId, Number(enabled)],
+    );
+    if (!result.affectedRows) throw notFound('Usuario habilitado no encontrado en esta empresa');
+    res.json({ enabled });
+  } catch (error) { next(error); }
 });
 platformRouter.get('/activity', async (req, res, next) => {
   try {

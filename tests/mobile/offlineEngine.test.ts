@@ -615,3 +615,30 @@ test('clearing a client or branch removes its rendered snapshot immediately with
   assert.equal(cleared.clientId, null); assert.equal(cleared.client, null); assert.equal(cleared.clientName, null);
   assert.equal(cleared.branchId, null); assert.equal(cleared.branchName, null); app.stop();
 });
+
+test('un producto guardado por el asistente queda disponible y sobrevive a una descarga anterior', async t => {
+  const disk = await sqliteFixture(t), server = backend();
+  let start!: () => void, release!: () => void;
+  const waiting = new Promise<void>(resolve => { start = resolve; });
+  const paused = new Promise<void>(resolve => { release = resolve; });
+  const scope = 'assistant-cache';
+  const app = createOfflineEngine({ store: await disk.open(), scope, user: clone(user), connected: false,
+    send: async (route, options) => {
+      const old = await server.send(route, options);
+      if (route.startsWith('/api/products?')) { start(); await paused; }
+      return old;
+    } });
+  await app.initialize();
+  const download = app.refresh();
+  await waiting;
+  const product = { id: 321, name: 'Tubo leído de la ficha', price: 30, unit: 'Unidad', stock: 0 };
+  try { await app.rememberProduct(product); }
+  finally { release(); }
+  await download;
+  app.stop();
+  const reopened = await session(await disk.open(), server, scope);
+  reopened.setOnline(false);
+  assert.deepEqual((await reopened.request('/api/products?search=Tubo')).products, [product]);
+  assert.deepEqual(reopened.queue(), [], 'El servidor ya confirmó el alta.');
+  reopened.stop();
+});

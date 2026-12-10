@@ -45,7 +45,7 @@ function OperationLabel({ operation }: { operation: SupplierCatalogOperation }) 
   return <Text style={[styles.name, { color: colors.text }]}>{label}</Text>;
 }
 
-export function SupplierCatalogScreen() {
+export function SupplierCatalogScreen({ initialCatalogId }: { initialCatalogId?: string } = {}) {
   const { user, token } = useAuth();
   const { business } = useBusiness();
   const { colors } = useTheme();
@@ -53,7 +53,7 @@ export function SupplierCatalogScreen() {
   const { snapshot, ready, canManage, readOnly, pendingCount, pendingOperations, blockedOperationId, syncing, error, refresh, enqueue, discardOperation } = state;
   const isAdmin = user?.role === 'admin';
   const [supplierId, setSupplierId] = useState<string | null>(null);
-  const [catalogId, setCatalogId] = useState<string | null>(null);
+  const [catalogId, setCatalogId] = useState<string | null>(initialCatalogId ?? null);
   const [browseSuppliers, setBrowseSuppliers] = useState(false);
   const [quickImport, setQuickImport] = useState<'file' | 'scan' | null>(null);
   const [catalogPicker, setCatalogPicker] = useState<'pricing' | 'export' | null>(null);
@@ -72,9 +72,9 @@ export function SupplierCatalogScreen() {
   const live = useRef({ identity, canManage, enqueue, snapshot });
   useLayoutEffect(() => { live.current = { identity, canManage, enqueue, snapshot }; coordinator.authorize(identity, canManage); }, [identity, canManage, enqueue, snapshot, coordinator]);
   useEffect(() => { alive.current = true; return () => { alive.current = false; coordinator.stop(); }; }, [coordinator]);
-  const supplier = snapshot.suppliers.find(value => value.id === supplierId);
+  const catalog = snapshot.catalogs.find(value => value.id === catalogId && (!supplierId || value.supplierId === supplierId));
+  const supplier = snapshot.suppliers.find(value => value.id === (supplierId ?? catalog?.supplierId));
   const supplierNames = useMemo(() => new Map(snapshot.suppliers.map(value => [value.id, value.name])), [snapshot.suppliers]);
-  const catalog = snapshot.catalogs.find(value => value.id === catalogId && value.supplierId === supplierId);
   const catalogItems = useMemo(() => snapshot.items.filter(value => value.catalogId === catalog?.id), [snapshot.items, catalog?.id]);
   const term = catalogSearchKey(search);
   const suppliers = snapshot.suppliers.filter(value => !term || catalogSearchKey([value.name, value.contact, value.phone, value.email].join(' ')).includes(term));

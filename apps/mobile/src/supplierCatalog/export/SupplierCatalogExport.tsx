@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Switch, Text, TextInput, View, type ScrollView } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Sharing from 'expo-sharing';
@@ -22,6 +22,7 @@ import { buildSupplierCatalogExportHtml } from './html';
 import { CATALOG_EXPORT_MAX_ITEMS, catalogExportFileName, catalogExportSearchKey, exportableCatalogItems, hasCatalogSalePrice, publicCatalogProducts } from './model';
 
 export interface SupplierCatalogExportProps {
+  automatic?: boolean; authorize?(): Promise<void>;
   visible: boolean; catalog: SupplierCatalog | null; items: readonly SupplierCatalogItem[]; onClose(): void;
 }
 const PAGE_SIZE = 20;
@@ -38,17 +39,17 @@ export function SupplierCatalogExport(props: SupplierCatalogExportProps) {
   const identity = JSON.stringify([token, user.id, user.businessId, user.role, business.id, business.nombre, business.color_primario,
     business.logo_url, business.moneda, business.email, business.telefono, business.website, business.redes_sociales, business.direccion, business.ciudad,
     business.mostrar_facebook, business.mostrar_instagram, business.mostrar_tiktok, business.mostrar_linkedin, business.mostrar_website, business.mostrar_direccion,
-    props.catalog.id, props.catalog.version]);
+    props.catalog.id, props.automatic ? null : props.catalog.version]);
   return <ExportSession key={identity} {...props} catalog={props.catalog} business={business} token={token} />;
 }
 
-function ExportSession({ catalog, items, business, token, onClose }: SupplierCatalogExportProps & { catalog: SupplierCatalog; business: Business; token: string }) {
+function ExportSession({ catalog, items, business, token, onClose, automatic = false, authorize }: SupplierCatalogExportProps & { catalog: SupplierCatalog; business: Business; token: string }) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const eligible = useMemo(() => exportableCatalogItems(items, catalog.id), [items, catalog.id]);
-  const [selected, setSelected] = useState(() => new Set(eligible.filter(hasCatalogSalePrice).map(item => item.id)));
+  const [selected, setSelected] = useState(() => new Set(eligible.filter(item => automatic || hasCatalogSalePrice(item)).map(item => item.id)));
   const [title, setTitle] = useState('Catálogo de productos');
-  const [includeUnpriced, setIncludeUnpriced] = useState(false);
+  const [includeUnpriced, setIncludeUnpriced] = useState(automatic);
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(0);
   const [generating, setGenerating] = useState(false);
@@ -73,17 +74,20 @@ function ExportSession({ catalog, items, business, token, onClose }: SupplierCat
     setIncludeUnpriced(value);
     setSelected(current => { const next = new Set(current); eligible.filter(item => !hasCatalogSalePrice(item)).forEach(item => { if (value) next.add(item.id); else next.delete(item.id); }); return next; });
   };
-  const generate = async () => {
+  const generate = useCallback(async () => {
     const state = resource.current;
     if (!state.active || state.locked) return;
     state.locked = true; const request = ++state.request;
     setGenerating(true); setError(null); setViewerError(null);
     const active = () => state.active && state.request === request;
     try {
-      const products = publicCatalogProducts(items, catalog.id, { selectedIds: selected, includeUnpriced });
+      if (authorize) await authorize();
+      if (!active()) return;
+      const products = publicCatalogProducts(items, catalog.id, automatic ? { includeUnpriced: true } : { selectedIds: selected, includeUnpriced });
       const date = new Date();
       const [fonts, images] = await Promise.all([loadDocFonts(), loadDocImages({ token, logoUrl: mediaUrl(business.logo_url), includeSeal: false })]);
       if (!active()) return;
+      if (automatic && business.logo_url && !images.logo) throw new Error('No se pudo cargar el logo de tu empresa. Reintenta la generación.');
       const html = buildSupplierCatalogExportHtml({ title, business: documentBusiness(business), products, currency, date, revision: catalog.listRevision ?? 0, fonts, images });
       const pdf = await generatePdfFile(html, catalogExportFileName(business.nombre, date), { width: 595, height: 842 });
       if (!active()) return;
@@ -94,13 +98,24 @@ function ExportSession({ catalog, items, business, token, onClose }: SupplierCat
       state.locked = false;
       if (active()) setGenerating(false);
     }
-  };
+  }, [authorize, automatic, business, catalog.id, catalog.listRevision, currency, includeUnpriced, items, selected, title, token]);
+  const autoStarted = useRef(false);
+  useEffect(() => {
+    if (!automatic || !eligible.length || autoStarted.current) return;
+    const timer = setTimeout(() => {
+      autoStarted.current = true;
+      void generate();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [automatic, eligible.length, generate]);
   const action = async (kind: 'share' | 'save') => {
     const state = resource.current;
     if (!prepared || !state.active || state.locked) return;
     state.locked = true; const request = ++state.request; setBusy(kind);
     const active = () => state.active && state.request === request;
     try {
+      if (authorize) await authorize();
+      if (!active()) return;
       assertPdfAvailable(prepared.pdf);
       if (!await Sharing.isAvailableAsync()) throw new Error('Compartir y guardar archivos no está disponible en este dispositivo.');
       if (!active()) return;
@@ -114,7 +129,12 @@ function ExportSession({ catalog, items, business, token, onClose }: SupplierCat
     style={[styles.control, { borderColor: colors.border, opacity: disabled ? 0.45 : 1 }]}><Text style={[styles.controlText, { color: colors.primary }]}>{label}</Text></Pressable>;
 
   return <>
-    <FormModal visible={!prepared} title="Exportar catálogo" icon="document-text-outline" scrollRef={scrollRef} onClose={close}
+    {automatic && <FormModal visible={!prepared} title="Generar catálogo PDF" icon="document-text-outline" onClose={close}>
+      {error ? <NoticeCard tone="error" title="El catálogo está guardado" message={error} action="Reintentar PDF" onPress={() => { void generate(); }} />
+        : <View style={styles.controls} accessibilityRole="progressbar"><ActivityIndicator color={colors.primary} />
+          <Text style={[styles.body, { color: colors.muted }]}>Preparando el PDF con la marca de {business.nombre}…</Text></View>}
+    </FormModal>}
+    {!automatic && <FormModal visible={!prepared} title="Exportar catálogo" icon="document-text-outline" scrollRef={scrollRef} onClose={close}
       footer={<PrimaryButton title={`Generar PDF · ${selectedCount}`} onPress={() => { void generate(); }} loading={generating}
         disabled={!selectedCount || selectedCount > CATALOG_EXPORT_MAX_ITEMS || !title.trim()} icon="document-text-outline" />}>
       <Text style={[styles.body, { color: colors.muted }]}>Selecciona los artículos que compartirás con la marca de {business.nombre}.</Text>
@@ -150,15 +170,15 @@ function ExportSession({ catalog, items, business, token, onClose }: SupplierCat
         <Text style={[styles.label, { color: colors.muted }]}>{currentPage + 1} / {pageCount}</Text>
         {control('Siguiente', () => setPage(currentPage + 1), generating || currentPage + 1 >= pageCount)}
       </View>}
-    </FormModal>
+    </FormModal>}
     <AppModal visible={!!prepared} onRequestClose={close}>
       <View style={[styles.preview, { backgroundColor: colors.background, paddingTop: insets.top + 8, paddingBottom: insets.bottom }]}>
         <View style={styles.previewHeader}>
-          <Pressable accessibilityRole="button" accessibilityLabel="Volver a la selección" disabled={busy !== null} onPress={() => { setPrepared(null); setViewerError(null); }} style={styles.iconButton}><Ionicons name="arrow-back" size={24} color={colors.text} /></Pressable>
+          <Pressable accessibilityRole="button" accessibilityLabel={automatic ? 'Volver al asistente' : 'Volver a la selección'} disabled={busy !== null} onPress={() => { if (automatic) close(); else { setPrepared(null); setViewerError(null); } }} style={styles.iconButton}><Ionicons name="arrow-back" size={24} color={colors.text} /></Pressable>
           <Text style={[styles.previewTitle, { color: colors.text }]}>Catálogo PDF</Text>
           <Pressable accessibilityRole="button" accessibilityLabel="Cerrar catálogo PDF" onPress={close} style={styles.iconButton}><Ionicons name="close" size={24} color={colors.text} /></Pressable>
         </View>
-        {prepared?.warnings && <View style={styles.warning}><Text style={[styles.body, { color: colors.muted }]}>No se pudieron cargar el logo o algunos iconos. Puedes volver a la selección y generar el PDF de nuevo.</Text></View>}
+        {prepared?.warnings && <View style={styles.warning}><Text style={[styles.body, { color: colors.muted }]}>No se pudieron cargar el logo o algunos iconos. {automatic ? 'Puedes volver al asistente para generarlo otra vez.' : 'Puedes volver a la selección y generar el PDF de nuevo.'}</Text></View>}
         {prepared && (viewerError ? <View style={styles.viewerError}><NoticeCard tone="error" title="El PDF está listo" message={viewerError} action="Reabrir visor" onPress={() => { setViewerError(null); setViewerRevision(value => value + 1); }} /></View>
           : <PdfViewer key={prepared.pdf.uri + ':' + viewerRevision} pdf={prepared.pdf} onError={message => { if (resource.current.active) { setViewerError(message); feedback.error('No se pudo mostrar la vista previa', message); } }} />)}
         <View style={[styles.previewActions, { borderColor: colors.border }]}>{(['save', 'share'] as const).map(kind => <Pressable key={kind} accessibilityRole="button" disabled={!prepared || busy !== null}

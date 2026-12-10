@@ -26,6 +26,8 @@ export interface SupplierCatalogAiImportProps {
   disabled?: boolean;
   suspended?: boolean;
   unassigned?: boolean;
+  assistant?: boolean;
+  autoReadPdf?: boolean;
   onClose(): void;
   onImport(items: SupplierCatalogItemInput[], source: { type: 'pdf' | 'images'; name: string }, draftKey?: string): Promise<void>;
 }
@@ -36,7 +38,7 @@ export function SupplierCatalogAiImport(props: SupplierCatalogAiImportProps) {
   return <ScanImportSession key={scope + token + props.catalog.id} {...props} catalog={props.catalog} token={token} scope={scope} />;
 }
 
-function ScanImportSession({ catalog, token, scope, disabled = false, suspended = false, unassigned = false, onClose, onImport }: SupplierCatalogAiImportProps & {
+function ScanImportSession({ catalog, token, scope, disabled = false, suspended = false, unassigned = false, assistant = false, autoReadPdf = false, onClose, onImport }: SupplierCatalogAiImportProps & {
   catalog: SupplierCatalog; token: string; scope: string;
 }) {
   const catalogs = useSupplierCatalog();
@@ -46,6 +48,7 @@ function ScanImportSession({ catalog, token, scope, disabled = false, suspended 
   const key = supplierCatalogScanDraftKey(scope, catalog.id);
   const engine = useRef<ReturnType<typeof createCatalogScanSession> | null>(null);
   const alive = useRef(true), work = useRef(false), pageWork = useRef(false), saveLock = useRef(false);
+  const automaticDocument = useRef<string | null>(null);
   const cancellation = useRef<AbortController | null>(null);
   const current = useRef({ token, disabled, connected, catalogs, onClose, onImport, refreshLicense });
   useLayoutEffect(() => { current.current = { token, disabled, connected, catalogs, onClose, onImport, refreshLicense }; },
@@ -55,7 +58,7 @@ function ScanImportSession({ catalog, token, scope, disabled = false, suspended 
   const [localError, setLocalError] = useState<string | null>(null);
   const [pdfFailed, setPdfFailed] = useState(false);
   const [pdfAttempt, setPdfAttempt] = useState(0);
-  const reader = useMemo(() => createCatalogPageReader(requestOnline, token, unassigned ? null : catalog.id), [token, catalog.id, unassigned]);
+  const reader = useMemo(() => createCatalogPageReader(requestOnline, token, unassigned ? null : catalog.id, assistant), [token, catalog.id, unassigned, assistant]);
   useEffect(() => {
     alive.current = true;
     let owned: ReturnType<typeof createCatalogScanSession> | null = null;
@@ -119,7 +122,9 @@ function ScanImportSession({ catalog, token, scope, disabled = false, suspended 
       if (picked.fingerprint && engine.current!.snapshot().draft.pages.some(page => page.fingerprint?.startsWith(picked!.fingerprint + ':'))) {
         throw new Error('Este PDF ya está añadido a la revisión.');
       }
-      await engine.current!.prepare({ document: { id: createSupplierCatalogId(), ...picked }, total: null, nextPage: 1 });
+      const id = createSupplierCatalogId();
+      await engine.current!.prepare({ document: { id, ...picked }, total: null, nextPage: 1 });
+      automaticDocument.current = autoReadPdf ? id : null;
       picked = null; setPdfFailed(false);
     } catch (problem) { report(problem); }
     finally { if (picked) await removeCatalogMedia(picked.uri); if (alive.current) { work.current = false; setWorking(false); } }
@@ -156,13 +161,21 @@ function ScanImportSession({ catalog, token, scope, disabled = false, suspended 
         width: value.width, height: value.height, status: 'queued', error: null, warnings: [],
         ...(before.document.fingerprint ? { fingerprint: before.document.fingerprint + ':' + value.page } : {}) };
       await engine.current.prepared(page); uri = null;
-      if (!engine.current.snapshot().draft.preparation) await removeCatalogMedia(before.document.uri);
+      if (!engine.current.snapshot().draft.preparation) {
+        await removeCatalogMedia(before.document.uri);
+        if (automaticDocument.current === before.document.id) {
+          automaticDocument.current = null;
+          pageWork.current = false;
+          await read();
+        }
+      }
     } catch (problem) { if (alive.current) { setPdfFailed(true); report(problem); } }
     finally { if (uri) await removeCatalogMedia(uri); pageWork.current = false; }
   };
   const read = async (id?: string) => {
-    if (!allowed() || preparation) return;
+    if (!allowed() || engine.current!.snapshot().draft.preparation) return;
     if (!current.current.connected) { setLocalError('Necesitas internet para leer las páginas. Puedes conservar este borrador y continuar después.'); return; }
+    work.current = true;
     setLocalError(null);
     try {
       await current.current.catalogs.refresh();
@@ -175,6 +188,7 @@ function ScanImportSession({ catalog, token, scope, disabled = false, suspended 
       }
     }
     catch (problem) { report(problem); }
+    finally { work.current = false; }
   };
   const remove = async (id: string) => {
     if (!allowed() || preparation) return;
@@ -217,7 +231,7 @@ function ScanImportSession({ catalog, token, scope, disabled = false, suspended 
   const statusText = saving ? 'Guardando artículos…' : preparing ? `Preparando PDF · página ${preparation.nextPage}${preparation.total ? ` de ${preparation.total}` : ''}`
     : working ? 'Preparando archivos…' : state.reading ? `Leyendo página ${state.progress?.current ?? 1} de ${state.progress?.total ?? 1}…` : '';
   return <>
-    <CatalogScanReview visible={!suspended} title={catalog.name} pages={state.draft.pages} rows={state.draft.rows} issues={review.issues} ready={state.ready}
+    <CatalogScanReview visible={!suspended} pdfOnly={assistant} title={assistant ? 'Importar PDF del proveedor' : catalog.name} pages={state.draft.pages} rows={state.draft.rows} issues={review.issues} ready={state.ready}
       busy={working || saving || preparing} reading={state.reading} canRead={canRead} canSave={canSave} disabled={disabled}
       statusText={statusText} error={localError || state.error} hasDraft={!!preparation || !!state.draft.pages.length || !!state.draft.rows.length}
       recovery={!state.ready && !!state.error} onRecover={() => { void recover(); }}

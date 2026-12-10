@@ -10,6 +10,7 @@ import { businessRouter } from './routes/business';
 import { clientsRouter } from './routes/clients';
 import { dashboardRouter } from './routes/dashboard';
 import { healthRouter } from './routes/health';
+import { createAssistantRouter } from './routes/assistant';
 import { productsRouter } from './routes/products';
 import { recepcionRouter, receptionScanRouter } from './routes/recepcion';
 import { receptionModuleRouter } from './routes/receptionModule';
@@ -41,6 +42,7 @@ export function createApp(options: { quoteImageReader?: QuoteImageReader; recept
   app.use('/api/business', express.json({ limit: '12mb' }));
   app.use('/api/quotes/scan', express.json({ limit: '12mb' }));
   app.use('/api/catalog', express.json({ limit: '6mb' }));
+  app.use('/api/assistant/catalog-scan', express.json({ limit: '3mb' }));
   app.use(express.json({ limit: '1mb' }));
   app.use('/api', requestShapeLimits);
   app.use('/api', offlineSync);
@@ -57,6 +59,8 @@ export function createApp(options: { quoteImageReader?: QuoteImageReader; recept
   app.use('/api/clients', clientsRouter);
   app.use('/api/dashboard', dashboardRouter);
   app.use('/api/products', productsRouter);
+  app.use('/api/assistant/catalog-scan', createSupplierCatalogScanRouter(options.supplierCatalogImageReader, true));
+  app.use('/api/assistant', createAssistantRouter(options.receptionSheetReader));
   app.use('/api/catalog/scan', createSupplierCatalogScanRouter(options.supplierCatalogImageReader));
   app.use('/api/catalog', supplierCatalogRouter);
   app.use('/api/modules/recepcion/scan', createReceptionModuleScanRouter(options.receptionSheetReader));

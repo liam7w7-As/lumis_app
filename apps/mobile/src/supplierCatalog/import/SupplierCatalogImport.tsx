@@ -22,6 +22,7 @@ export interface SupplierCatalogImportProps {
   onImport(items: SupplierCatalogItemInput[], source: { type: 'csv' | 'xlsx'; name: string }): Promise<void>;
   disabled?: boolean;
   suspended?: boolean;
+  assistant?: boolean;
   existingItems?: readonly SupplierCatalogItem[];
 }
 type Choice = { kind: 'sheet' | 'header' } | { kind: 'field'; field: ImportField };
@@ -39,7 +40,7 @@ export function SupplierCatalogImport(props: SupplierCatalogImportProps) {
   return <ImportWizard key={props.catalog.id} {...props} catalog={props.catalog} />;
 }
 
-function ImportWizard({ visible, catalog, onClose, onImport, disabled = false, suspended = false }: SupplierCatalogImportProps & { catalog: SupplierCatalog }) {
+function ImportWizard({ visible, catalog, onClose, onImport, disabled = false, suspended = false, assistant = false }: SupplierCatalogImportProps & { catalog: SupplierCatalog }) {
   const { colors } = useTheme();
   const [workbook, setWorkbook] = useState<ImportWorkbook | null>(null);
   const [filename, setFilename] = useState('');
@@ -178,14 +179,15 @@ function ImportWizard({ visible, catalog, onClose, onImport, disabled = false, s
       : Array.from({ length: columnCount }, (_, index) => ({ label: columnLabel(index), index }));
 
   return <>
-    <FormModal visible={visible && !suspended && !!catalog && !choice && !editing} title={drafts ? 'Revisar importación' : 'Importar catálogo'} onClose={close} icon="document-text-outline" scrollRef={scrollRef}
+    <FormModal visible={visible && !suspended && !!catalog && !choice && !editing} title={drafts ? 'Revisar importación' : assistant ? 'Importar Excel del proveedor' : 'Importar catálogo'} onClose={close} icon="document-text-outline" scrollRef={scrollRef}
       footer={drafts ? <>
-        <PrimaryButton title={`Importar ${included} ${included === 1 ? 'artículo' : 'artículos'}`} onPress={importRows}
+        <PrimaryButton title={assistant ? 'Elegir proveedor' : `Importar ${included} ${included === 1 ? 'artículo' : 'artículos'}`} onPress={importRows}
           loading={busy} disabled={disabled || !included || review.issues.length > 0} icon="download-outline" />
         {action('Volver a las columnas', backToMapping, disabled)}
       </> : workbook ? <PrimaryButton title="Revisar artículos" onPress={beginReview} disabled={disabled || mapping.name === undefined || busy} icon="eye-outline" /> : undefined}>
       <Text style={[styles.body, { color: colors.muted }]}>{drafts
         ? `${filename} · ${drafts.length} filas · ${catalog?.currency ?? ''} · Revisa los datos antes de añadirlos al catálogo.`
+        : assistant ? 'Elige un Excel (.xlsx) o CSV de hasta 5 MB y 2000 artículos. Podrás elegir el proveedor después de revisar la lista.'
         : 'Importa Excel (.xlsx) o CSV desde tu teléfono. Funciona también sin internet. Hasta 5 MB y 2000 artículos por archivo.'}</Text>
       {!!error && <View accessibilityRole="alert" style={[styles.notice, { borderColor: colors.error, backgroundColor: colors.error + '0d' }]}>
         <Text style={[styles.body, { color: colors.error }]}>{error}</Text>

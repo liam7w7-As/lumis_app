@@ -383,4 +383,31 @@ test('el catálogo lee páginas completas con recibos, permisos y cupos comparti
     assert.equal(snapshot.items.length, 2);
     const [commercial] = await db.query<RowDataPacket[]>('SELECT COUNT(*) AS total FROM products WHERE business_id=?', [businessA]); assert.equal(Number(commercial[0].total), 0);
   });
+  await t.test('el asistente solo lee PDF con beta activa y verifica el acceso al finalizar', async () => {
+    await reset();
+    const route = '/api/assistant/catalog-scan';
+    const payload = { scanId: randomUUID(), catalogId: null, base64: image };
+    const setBeta = (enabled: boolean) => db.execute('UPDATE users SET assistant_beta=? WHERE id=?', [Number(enabled), admin.id]);
+    const before = reads;
+    assert.equal((await call(route, admin.token, payload, 403)).code, 'ASSISTANT_DISABLED');
+    assert.equal(reads, before);
+    await setBeta(true);
+    await call(route, admin.token, { ...payload, catalogId }, 400);
+    assert.equal((await call(route, admin.token, payload)).scan.id, payload.scanId);
+    assert.equal(await usage(), 1);
+    await call(route, admin.token, payload);
+    assert.equal(reads, before + 1);
+    assert.equal(await usage(), 1);
+    const gate = waitReader('catalog');
+    const reading = call(route, admin.token, { ...payload, scanId: randomUUID() }, 403);
+    await gate.started;
+    try { await setBeta(false); }
+    finally { gate.finish(); }
+    assert.equal((await reading).code, 'ASSISTANT_DISABLED');
+    assert.equal((await call(route, admin.token, payload, 403)).code, 'ASSISTANT_DISABLED');
+    assert.equal(await usage(), 1);
+    await scan(randomUUID(), 200, admin.token, null);
+    assert.equal(await usage(), 2, 'La importación directa conserva el acceso habitual.');
+  });
+
 });

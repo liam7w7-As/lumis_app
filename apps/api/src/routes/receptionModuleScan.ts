@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Router } from 'express';
 import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { z } from 'zod';
+import { assertAssistantBeta } from '../lib/assistantBeta';
 import { pool } from '../db/pool';
 import { decodeImage } from '../lib/imageUpload';
 import { assertWritable, consumeUsage } from '../lib/licenses';
@@ -33,7 +34,8 @@ async function lockAdministrator(connection: PoolConnection, accountId: number, 
   }
 }
 
-export function createReceptionModuleScanRouter(reader: ReceptionSheetReader = readReceptionSheet) {
+export function createReceptionModuleScanRouter(reader: ReceptionSheetReader = readReceptionSheet, assistant = false) {
+  const receiptTable = assistant ? 'assistant_sheet_scans' : 'recepcion_sheet_scans';
   const router = Router();
   router.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
   router.post('/', authenticateUser, async (req: AuthRequest, res, next) => {
@@ -41,23 +43,25 @@ export function createReceptionModuleScanRouter(reader: ReceptionSheetReader = r
     let lease: string | undefined;
     let identity: (string | number)[] = [];
     try {
-      const member = await resolveReceptionMembership(req.userId!, req.businessId!);
-      if (member.role !== 'admin') throw new ApiError(403, 'Solo el administrador puede escanear fichas en Recepción.', 'RECEPTION_ACTION_DENIED');
+      const member = assistant ? null : await resolveReceptionMembership(req.userId!, req.businessId!);
+      if (member && member.role !== 'admin') throw new ApiError(403, 'Solo el administrador puede escanear fichas en Recepción.', 'RECEPTION_ACTION_DENIED');
+      if (assistant) await assertAssistantBeta(req.userId!, req.businessId!);
       const data = inputSchema.parse(req.body);
       const image = decodeImage(data.base64);
       if (image.buffer.length > 500000) throw new ApiError(413, 'La ficha debe pesar menos de 500 KB. Elige otra foto.');
       const hash = createHash('sha256').update(image.buffer).digest('hex');
       const businessId = req.businessId!, accountId = req.userId!;
-      identity = [businessId, member.member.id, data.scanId];
+      identity = [businessId, member?.member.id ?? accountId, data.scanId];
       connection = await pool.getConnection();
       await connection.beginTransaction();
-      await lockAdministrator(connection, accountId, businessId, member.member.id);
+      if (member) await lockAdministrator(connection, accountId, businessId, member.member.id);
+      if (assistant) await assertAssistantBeta(accountId, businessId, connection, true);
       const license = await assertWritable(businessId, accountId, connection, true);
       const [rows] = await connection.query<ScanRow[]>(`
         SELECT image_hash,state,result_json,lease_token,attempts,
           (started_at > DATE_SUB(UTC_TIMESTAMP(),INTERVAL 120 SECOND)) AS lease_fresh,
           (started_at > DATE_SUB(UTC_TIMESTAMP(),INTERVAL 1 MINUTE)) AS attempt_fresh
-        FROM recepcion_sheet_scans WHERE business_id=? AND user_id=? AND scan_id=? FOR UPDATE
+        FROM ${receiptTable} WHERE business_id=? AND user_id=? AND scan_id=? FOR UPDATE
       `, identity);
       const old = rows[0];
       if (old && old.image_hash !== hash) throw new ApiError(409, 'Esta lectura corresponde a otra foto. Elige la imagen de nuevo.', 'SCAN_ID_REUSED');
@@ -85,7 +89,7 @@ export function createReceptionModuleScanRouter(reader: ReceptionSheetReader = r
       }
       lease = randomUUID();
       await connection.query(`
-        INSERT INTO recepcion_sheet_scans
+        INSERT INTO ${receiptTable}
           (business_id,user_id,scan_id,image_hash,state,lease_token,started_at,period_key,attempts)
         VALUES (?,?,?,?,'pending',?,UTC_TIMESTAMP(),?,?)
         ON DUPLICATE KEY UPDATE state='pending',lease_token=VALUES(lease_token),started_at=UTC_TIMESTAMP(),
@@ -101,21 +105,22 @@ export function createReceptionModuleScanRouter(reader: ReceptionSheetReader = r
 
       connection = await pool.getConnection();
       await connection.beginTransaction();
-      await lockAdministrator(connection, accountId, businessId, member.member.id);
+      if (member) await lockAdministrator(connection, accountId, businessId, member.member.id);
+      if (assistant) await assertAssistantBeta(accountId, businessId, connection, true);
       await assertWritable(businessId, accountId, connection, true);
       const [current] = await connection.query<ScanRow[]>(
         `SELECT lease_token,state,(started_at > DATE_SUB(UTC_TIMESTAMP(),INTERVAL 120 SECOND)) AS lease_fresh
-         FROM recepcion_sheet_scans WHERE business_id=? AND user_id=? AND scan_id=? FOR UPDATE`, identity);
+         FROM ${receiptTable} WHERE business_id=? AND user_id=? AND scan_id=? FOR UPDATE`, identity);
       if (current[0]?.lease_token !== lease || current[0]?.state !== 'pending' || Number(current[0].lease_fresh) !== 1) throw pending();
       await consumeUsage(connection, businessId, accountId, 'scans');
-      await connection.execute(`UPDATE recepcion_sheet_scans SET state='complete',result_json=?
+      await connection.execute(`UPDATE ${receiptTable} SET state='complete',result_json=?
         WHERE business_id=? AND user_id=? AND scan_id=? AND lease_token=? AND state='pending'`,
       [JSON.stringify(sheet), ...identity, lease]);
       await connection.commit();
       res.json({ sheet });
     } catch (error) {
       if (connection) { await connection.rollback().catch(() => {}); connection.release(); connection = undefined; }
-      if (lease) await pool.execute(`UPDATE recepcion_sheet_scans SET state='failed',result_json=NULL
+      if (lease) await pool.execute(`UPDATE ${receiptTable} SET state='failed',result_json=NULL
         WHERE business_id=? AND user_id=? AND scan_id=? AND lease_token=? AND state='pending'`, [...identity, lease]).catch(() => {});
       next(error);
     } finally { connection?.release(); }

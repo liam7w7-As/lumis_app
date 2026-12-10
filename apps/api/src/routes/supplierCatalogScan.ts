@@ -4,6 +4,7 @@ import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { z } from 'zod';
 import { pool } from '../db/pool';
 import { SUPPLIER_CATALOG_SCAN_LIMITS, type SupplierCatalogScanResult } from '../contracts/supplierCatalogScan';
+import { assertAssistantBeta } from '../lib/assistantBeta';
 import { decodeImage } from '../lib/imageUpload';
 import { scannerAvailable } from '../lib/imageExtraction';
 import { assertWritable, consumeUsage } from '../lib/licenses';
@@ -21,11 +22,12 @@ interface ScanRow extends RowDataPacket {
   catalog_id: string | null; image_hash: string; state: 'pending' | 'complete' | 'failed'; result_json: string | null;
   lease_token: string; attempts: number; lease_fresh: number; attempt_fresh: number;
 }
-async function lockAdministrator(connection: PoolConnection, businessId: number, userId: number, catalogId: string | null) {
+async function lockAdministrator(connection: PoolConnection, businessId: number, userId: number, catalogId: string | null, assistant: boolean) {
   const [users] = await connection.query<RowDataPacket[]>(
     'SELECT enabled,role,business_id FROM users WHERE id=? FOR UPDATE', [userId]);
   if (!users[0]?.enabled || Number(users[0].business_id) !== businessId) throw unauthorized('Tu usuario ya no está disponible en esta empresa.');
   if (users[0].role !== 'admin') throw new ApiError(403, 'Solo el administrador puede leer catálogos de proveedores.', 'CATALOG_ACCESS_DENIED');
+  if (assistant) await assertAssistantBeta(userId, businessId, connection, true);
   // Lock order matches catalog mutations: account, then company license, then catalog.
   const license = await assertWritable(businessId, userId, connection, true);
   // An unassigned scan is a private review receipt, not a published catalog.
@@ -39,20 +41,22 @@ async function lockAdministrator(connection: PoolConnection, businessId: number,
 }
 
 /** Page images and full AI results remain isolated receipts until the administrator reviews and saves rows. */
-export function createSupplierCatalogScanRouter(reader: SupplierCatalogImageReader = readSupplierCatalogPage) {
+export function createSupplierCatalogScanRouter(reader: SupplierCatalogImageReader = readSupplierCatalogPage, assistant = false) {
   const router = Router();
   router.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
   router.post('/', authenticateUser, async (req: AuthRequest, res, next) => {
     let connection: PoolConnection | undefined, lease: string | undefined;
     let identity: (string | number)[] = [];
     try {
+      if (assistant) await assertAssistantBeta(req.userId!, req.businessId!);
       const input = inputSchema.parse(req.body), image = decodeImage(input.base64);
+      if (assistant && input.catalogId !== null) throw new ApiError(400, 'El asistente importa a un catálogo nuevo.');
       if (image.buffer.length > SUPPLIER_CATALOG_SCAN_LIMITS.imageBytes) throw new ApiError(413, 'La imagen de la página supera 2 MB. Reduce su tamaño antes de leerla.', 'CATALOG_SCAN_TOO_LARGE');
       const businessId = req.businessId!, userId = req.userId!;
       identity = [businessId, userId, input.scanId];
       const hash = createHash('sha256').update(image.buffer).digest('hex');
       connection = await pool.getConnection(); await connection.beginTransaction();
-      const license = await lockAdministrator(connection, businessId, userId, input.catalogId);
+      const license = await lockAdministrator(connection, businessId, userId, input.catalogId, assistant);
       const [rows] = await connection.query<ScanRow[]>(`
         SELECT catalog_id,image_hash,state,result_json,lease_token,attempts,
           (started_at > DATE_SUB(UTC_TIMESTAMP(),INTERVAL 120 SECOND)) AS lease_fresh,
@@ -93,7 +97,7 @@ export function createSupplierCatalogScanRouter(reader: SupplierCatalogImageRead
       const page = parseSupplierCatalogScanPage(await reader(image));
 
       connection = await pool.getConnection(); await connection.beginTransaction();
-      const currentLicense = await lockAdministrator(connection, businessId, userId, input.catalogId);
+      const currentLicense = await lockAdministrator(connection, businessId, userId, input.catalogId, assistant);
       const [current] = await connection.query<ScanRow[]>(`SELECT lease_token,state,
         (started_at > DATE_SUB(UTC_TIMESTAMP(),INTERVAL 120 SECOND)) AS lease_fresh
         FROM supplier_catalog_scans WHERE business_id=? AND user_id=? AND scan_id=? FOR UPDATE`, identity);

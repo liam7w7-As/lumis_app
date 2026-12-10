@@ -15,12 +15,12 @@ import { formatMoney } from '../lib/format';
 
 const normalize = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase().trim();
 
-export function MyCatalogScreen() {
+export function MyCatalogScreen({ initialCatalogId }: { initialCatalogId?: string } = {}) {
   const { token, user } = useAuth();
-  return <CatalogWorkspace key={[token, user?.businessId, user?.id, user?.role].join(':')} />;
+  return <CatalogWorkspace key={[token, user?.businessId, user?.id, user?.role, initialCatalogId].join(':')} initialCatalogId={initialCatalogId} />;
 }
 
-export function CatalogWorkspace() {
+export function CatalogWorkspace({ initialCatalogId }: { initialCatalogId?: string } = {}) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const back = () => router.canGoBack() ? router.back() : router.replace('/dashboard');
@@ -32,7 +32,7 @@ export function CatalogWorkspace() {
       <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>Mi catálogo</Text>
       <View style={styles.iconButton} />
     </View>
-    <SupplierCatalogScreen />
+    <SupplierCatalogScreen initialCatalogId={initialCatalogId} />
   </View>;
 }
 

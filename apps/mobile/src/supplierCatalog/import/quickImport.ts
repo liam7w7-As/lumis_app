@@ -3,12 +3,13 @@ import { catalogInput, supplierInput } from '../ui/catalogFormModel';
 
 export type QuickImportSource = { type: Exclude<SupplierCatalogSource, 'manual'>; name: string };
 export type QuickImportCursor = { version: 1; id: string; supplierId: string };
-export const quickImportKey = (scope: string, mode: 'file' | 'scan') => scope + '|quick-import|' + mode;
+type QuickImportMode = 'file' | 'scan' | 'assistant-file' | 'assistant-pdf';
+export const quickImportKey = (scope: string, mode: QuickImportMode) => scope + '|quick-import|' + mode;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const opening = new Map<string, Promise<void>>();
 
 export async function openQuickImportCursor(store: { readDraft(key: string): Promise<string | null>; writeDraft(key: string, payload: string): Promise<void> },
-  scope: string, savedIds: readonly string[] | (() => readonly string[]), id: () => string, mode: 'file' | 'scan'): Promise<QuickImportCursor> {
+  scope: string, savedIds: readonly string[] | (() => readonly string[]), id: () => string, mode: QuickImportMode): Promise<QuickImportCursor> {
   const key = quickImportKey(scope, mode);
   const work = (opening.get(key) ?? Promise.resolve()).then(async () => {
     const payload = await store.readDraft(key);

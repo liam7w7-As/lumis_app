@@ -11,8 +11,10 @@ export async function pendingScanReservations(connection: PoolConnection, busine
       (SELECT COUNT(*) FROM recepcion_sheet_scans WHERE business_id=? AND state='pending' AND period_key IS NOT NULL
         AND started_at > DATE_SUB(UTC_TIMESTAMP(),INTERVAL 120 SECOND)) +
       (SELECT COUNT(*) FROM supplier_catalog_scans WHERE business_id=? AND state='pending'
+        AND started_at > DATE_SUB(UTC_TIMESTAMP(),INTERVAL 120 SECOND)) +
+      (SELECT COUNT(*) FROM assistant_sheet_scans WHERE business_id=? AND state='pending'
         AND started_at > DATE_SUB(UTC_TIMESTAMP(),INTERVAL 120 SECOND)) AS total
-  `, [businessId, businessId, businessId]);
+  `, [businessId, businessId, businessId, businessId]);
   return Number(rows[0].total);
 }
 
@@ -27,7 +29,9 @@ export async function recentMeteredScans(connection: PoolConnection, businessId:
       (SELECT COALESCE(SUM(attempts),0) FROM recepcion_sheet_scans WHERE business_id=? AND period_key IS NOT NULL
         AND started_at > DATE_SUB(UTC_TIMESTAMP(),INTERVAL 1 MINUTE)) +
       (SELECT COALESCE(SUM(attempts),0) FROM supplier_catalog_scans WHERE business_id=?
+        AND started_at > DATE_SUB(UTC_TIMESTAMP(),INTERVAL 1 MINUTE)) +
+      (SELECT COALESCE(SUM(attempts),0) FROM assistant_sheet_scans WHERE business_id=?
         AND started_at > DATE_SUB(UTC_TIMESTAMP(),INTERVAL 1 MINUTE)) AS total
-  `, [businessId, businessId, businessId]);
+  `, [businessId, businessId, businessId, businessId]);
   return Number(rows[0].total);
 }
