@@ -12,7 +12,7 @@ import { requestOnline, ApiError, type Product } from '../lib/api';
 import { IS_NOVALED } from '../lib/backend';
 import { rememberAssistantProduct } from '../offline/runtime';
 import { useSupplierCatalog } from '../supplierCatalog/SupplierCatalogProvider';
-import { catalogInstructionExample, readCatalogInstruction } from '../supplierCatalog/import/assistantTask';
+import { AssistantConversation, type AssistantAttachment, type AssistantPhoto } from './AssistantConversation';
 import { SupplierCatalogExport } from '../supplierCatalog/export/SupplierCatalogExport';
 import { SupplierCatalogQuickImport } from '../supplierCatalog/ui/SupplierCatalogQuickImport';
 import { createSupplierCatalogId } from '../supplierCatalog/ids';
@@ -22,12 +22,9 @@ import { PrimaryButton } from './PrimaryButton';
 type ProductMatch = { id: number; name: string; price: number };
 type Review = { state: 'review'; name: string | null; price: number | null; candidates: ProductMatch[] };
 type Result = Review | { state: 'saved'; product: Product };
-type AssistantView = 'menu' | 'product' | 'excel' | 'pdf' | 'catalog-task' | 'catalog-pdf';
-type Photo = { base64: string; scanId: string };
+type AssistantView = 'chat' | 'product' | 'excel' | 'pdf' | 'catalog-pdf';
 
 const endpoint = '/api/assistant';
-const defaultInstruction = 'Agrega este producto desde la ficha técnica';
-const addRequest = /^(?:por favor[ ,]+)?(?:agrega|agregar|añade|añadir|registra|registrar|crea|crear|guarda|guardar)(?: este| el| un)? producto(?: (?:desde|con|de) (?:esta|la|su) ficha(?: técnica)?)?[.!]?$/iu;
 
 export function AssistantBetaHost() {
   const { token, user } = useAuth();
@@ -43,10 +40,11 @@ function AssistantAccess({ token }: { token: string }) {
   const [enabled, setEnabled] = useState(false);
   const [view, setView] = useState<AssistantView | null>(null);
   const [savedCatalog, setSavedCatalog] = useState<string | null>(null);
-  const [menuError, setMenuError] = useState('');
+  const [activity, setActivity] = useState('');
+  const [taskAttachment, setTaskAttachment] = useState<AssistantAttachment | null>(null);
   const { user } = useAuth();
   const { canManage, snapshot } = useSupplierCatalog();
-  const [catalogInstruction, setCatalogInstruction] = useState(catalogInstructionExample);
+  const [exportPdf, setExportPdf] = useState(false);
   const [pricing, setPricing] = useState<CatalogPricingRule | undefined>();
   const catalogForExport = snapshot.catalogs.find(catalog => catalog.id === savedCatalog);
   const verification = useRef<{ controller: AbortController; result: Promise<boolean> } | null>(null);
@@ -84,80 +82,66 @@ function AssistantAccess({ token }: { token: string }) {
     return () => { clearTimeout(initial); verification.current?.controller.abort(); subscription.remove(); clearInterval(timer); };
   }, [check]);
   const revoke = () => { verification.current?.controller.abort(); setEnabled(false); setView(null); };
-  const startImport = (format: 'pdf' | 'excel', automatic: boolean) => {
-    if (!canManage) {
-      setMenuError('Mi catálogo no está listo para guardar. Revisa el acceso y la sincronización de tu empresa.');
-      return;
-    }
-    try {
-      setPricing(automatic ? readCatalogInstruction(catalogInstruction) : undefined);
-      Keyboard.dismiss();
-      setMenuError('');
-      setView(format);
-    } catch (problem) {
-      setMenuError(problem instanceof Error ? problem.message : 'Revisa la instrucción.');
-    }
-  };
   if (!enabled) return null;
   return <>
     <Pressable accessibilityRole="button" accessibilityLabel="Abrir Asistente Lumis"
-      onPress={() => { void check().then(allowed => { if (allowed) { setMenuError(''); setSavedCatalog(null); setPricing(undefined); setView('menu'); } }); }}
+      onPress={() => { void check().then(allowed => { if (allowed) setView('chat'); }); }}
       style={[styles.launcher, { right: insets.right + 16, bottom: insets.bottom + 16, backgroundColor: colors.primary }]}>
-      <Ionicons name="sparkles-outline" size={23} color={colors.onPrimary} />
+      <Ionicons name="chatbubble-ellipses-outline" size={23} color={colors.onPrimary} />
     </Pressable>
-    {view === 'menu' && <FormModal title="Asistente Lumis · Beta" visible icon="sparkles-outline" onClose={() => setView(null)}>
-      {savedCatalog ? <>
-        <Text accessibilityLiveRegion="polite" style={{ color: colors.text }}>Catálogo guardado en este teléfono. Se sincronizará con tu empresa.</Text>
-        {pricing && catalogForExport && <PrimaryButton title="Volver al PDF" icon="document-text-outline" onPress={() => setView('catalog-pdf')} />}
+    <AssistantConversation visible={view === 'chat'} token={token} onClose={() => setView(null)} onRevoke={revoke}
+      onAction={(reply, attachment) => {
+        if (reply.action === 'product' && attachment.kind === 'photo') {
+          setTaskAttachment(attachment);
+          setActivity('');
+          setView('product');
+          return true;
+        }
+        if (reply.action !== 'catalog' || attachment.kind === 'photo' || user?.role !== 'admin' || !canManage) {
+          setActivity('Tu cuenta o el estado de sincronización no permite guardar este catálogo.');
+          return false;
+        }
+        setExportPdf(reply.exportPdf);
+        setPricing(reply.pricing ?? undefined);
+        setSavedCatalog(null);
+        setActivity('');
+        setTaskAttachment(attachment);
+        setView(attachment.kind);
+        return true;
+      }}>
+      {!!activity && <Text accessibilityLiveRegion="polite" style={{ color: colors.text }}>{activity}</Text>}
+      {!!savedCatalog && <View style={styles.group}>
+        {exportPdf && catalogForExport && <PrimaryButton title="Ver PDF" icon="document-text-outline" onPress={() => setView('catalog-pdf')} />}
         <PrimaryButton title="Abrir catálogo" onPress={() => {
           setView(null);
           if (path === '/mi-catalogo') router.setParams({ catalogId: savedCatalog });
           else router.push({ pathname: '/mi-catalogo', params: { catalogId: savedCatalog } });
         }} />
-      </> : <>
-        <PrimaryButton title="Registrar producto desde ficha" icon="camera-outline" onPress={() => setView('product')} />
-        {user?.role === 'admin' && <>
-          <Text style={{ color: colors.muted }}>Mi catálogo</Text>
-          <PrimaryButton title="Preparar catálogo con precios y PDF" icon="sparkles-outline" onPress={() => { setMenuError(''); setView('catalog-task'); }} />
-          <View style={styles.row}>
-            {([{ id: 'pdf', label: 'Importar PDF' }, { id: 'excel', label: 'Importar Excel' }] as const).map(action =>
-              <Pressable key={action.id} accessibilityRole="button" style={[styles.option, { borderColor: colors.border }]}
-                onPress={() => startImport(action.id, false)}>
-                <Text style={{ color: colors.primary }}>{action.label}</Text>
-              </Pressable>)}
-          </View>
-        </>}
-        {!!menuError && <Text accessibilityRole="alert" style={{ color: colors.error }}>{menuError}</Text>}
-      </>}
-    </FormModal>}
-    {view === 'catalog-task' && user?.role === 'admin' && <FormModal title="Preparar catálogo" visible icon="sparkles-outline"
-      onClose={() => { setMenuError(''); setView('menu'); }}>
-      <AssistantInput label="¿Cómo quieres preparar el catálogo?" value={catalogInstruction}
-        onChangeText={setCatalogInstruction} maxLength={240} multiline />
-      <View style={styles.row}>
-        <PrimaryButton title="Elegir PDF" onPress={() => startImport('pdf', true)} />
-        <PrimaryButton title="Elegir Excel" onPress={() => startImport('excel', true)} />
-      </View>
-      {!!menuError && <Text accessibilityRole="alert" style={{ color: colors.error }}>{menuError}</Text>}
-    </FormModal>}
+      </View>}
+    </AssistantConversation>
     {view === 'catalog-pdf' && user?.role === 'admin' && (catalogForExport
-      ? <SupplierCatalogExport visible automatic catalog={catalogForExport} items={snapshot.items} authorize={authorize} onClose={() => setView('menu')} />
-      : <FormModal visible title="Catálogo PDF" onClose={() => setView('menu')}>
+      ? <SupplierCatalogExport visible automatic catalog={catalogForExport} items={snapshot.items} authorize={authorize} onClose={() => setView('chat')} />
+      : <FormModal visible title="Catálogo PDF" onClose={() => setView('chat')}>
         <Text style={{ color: colors.muted }}>Esperando los artículos del catálogo…</Text>
       </FormModal>)}
-    {view === 'product' && <ProductAssistant token={token} onClose={() => setView('menu')} onRevoke={revoke} />}
-    {(view === 'pdf' || view === 'excel') && user?.role === 'admin' && <SupplierCatalogQuickImport assistant
-      mode={view === 'pdf' ? 'scan' : 'file'}
-      pricing={pricing} beforeSave={authorize}
-      onClose={() => setView(pricing ? 'catalog-task' : 'menu')}
-      onSaved={(_supplierId, catalogId) => { setSavedCatalog(catalogId); setView(pricing ? 'catalog-pdf' : 'menu'); }} />}
+    {view === 'product' && taskAttachment?.kind === 'photo' && <ProductAssistant token={token} initialPhoto={taskAttachment.photo}
+      onClose={message => { setTaskAttachment(null); if (message) setActivity(message); setView('chat'); }} onRevoke={revoke} />}
+    {(view === 'pdf' || view === 'excel') && user?.role === 'admin' && taskAttachment && taskAttachment.kind !== 'photo' && <SupplierCatalogQuickImport assistant
+      mode={view === 'pdf' ? 'scan' : 'file'} attachment={taskAttachment.asset}
+      pricing={pricing} exportPdf={exportPdf} beforeSave={authorize}
+      onClose={() => { setTaskAttachment(null); setView('chat'); }}
+      onSaved={(_supplierId, catalogId) => {
+        setTaskAttachment(null);
+        setSavedCatalog(catalogId);
+        setActivity('Catálogo guardado en este teléfono. Se sincronizará con tu empresa.');
+        setView(exportPdf ? 'catalog-pdf' : 'chat');
+      }} />}
   </>;
 }
 
-function ProductAssistant({ token, onClose, onRevoke }: { token: string; onClose(): void; onRevoke(): void }) {
+function ProductAssistant({ token, initialPhoto, onClose, onRevoke }: { token: string; initialPhoto: AssistantPhoto; onClose(message?: string): void; onRevoke(): void }) {
   const { colors } = useTheme();
-  const [instruction, setInstruction] = useState(defaultInstruction);
-  const [photo, setPhoto] = useState<Photo | null>(null);
+  const [photo, setPhoto] = useState(initialPhoto);
   const [read, setRead] = useState(false);
   const [review, setReview] = useState<Review | null>(null);
   const [result, setResult] = useState<{ product: ProductMatch; created: boolean } | null>(null);
@@ -196,10 +180,6 @@ function ProductAssistant({ token, onClose, onRevoke }: { token: string; onClose
   });
   const process = () => {
     if (!photo || busy.current) return;
-    if (!review && !addRequest.test(instruction.trim())) {
-      setError('Para esta prueba, escribe «Agrega este producto» y adjunta una ficha.');
-      return;
-    }
     const amount = price.trim().replace(',', '.');
     if (review && (!name.trim() || !/^\d{1,10}(?:\.\d{1,2})?$/.test(amount))) {
       setError('Escribe un nombre y un precio de venta válido.');
@@ -229,10 +209,10 @@ function ProductAssistant({ token, onClose, onRevoke }: { token: string; onClose
       }
     });
   };
-  const buttonText = review ? 'Registrar producto' : read ? 'Reintentar registro' : 'Enviar al asistente';
+  const buttonText = review ? 'Registrar producto' : read ? 'Reintentar registro' : 'Leer y registrar ficha';
 
   return <FormModal visible title="Asistente Lumis · Beta" icon="sparkles-outline" onClose={() => { if (!busy.current) onClose(); }}
-    footer={result ? <PrimaryButton title="Listo" onPress={onClose} /> :
+    footer={result ? <PrimaryButton title="Volver al chat" onPress={() => onClose(result.created ? 'Producto registrado: ' + result.product.name : 'Producto existente: ' + result.product.name)} /> :
       <PrimaryButton title={buttonText} disabled={!photo || !!stage} onPress={process} />}>
     {result ? <View accessibilityLiveRegion="polite" style={styles.group}>
       <Text style={{ color: colors.text, fontFamily: 'Poppins-SemiBold' }}>
@@ -254,7 +234,6 @@ function ProductAssistant({ token, onClose, onRevoke }: { token: string; onClose
         <Text style={{ color: colors.text }}>Registrar como producto distinto</Text>
       </Pressable>}
     </> : <>
-      <AssistantInput label="¿Qué quieres hacer?" value={instruction} onChangeText={setInstruction} editable={!stage} maxLength={180} />
       {photo && <Image source={{ uri: 'data:image/jpeg;base64,' + photo.base64 }} resizeMode="contain" style={styles.photo} accessibilityLabel="Ficha técnica seleccionada" />}
       <View style={styles.row}>
         <Pressable style={[styles.option, { borderColor: colors.border }]} accessibilityRole="button" onPress={() => pick('camera')} disabled={!!stage}>

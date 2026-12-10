@@ -3,6 +3,7 @@ import type { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { z } from 'zod';
 import { pool } from '../db/pool';
 import { assistantBetaEnabled, assertAssistantBeta } from '../lib/assistantBeta';
+import { assistantChatInput, readAssistantChat, validateAssistantReply, type AssistantChatReader } from '../lib/assistantChat';
 import { assertWritable } from '../lib/licenses';
 import { receptionSheetSchema, type ReceptionSheetReader } from '../lib/recepcionVision';
 import { ApiError, notFound } from '../middlewares/errorHandler';
@@ -18,10 +19,40 @@ const fields = z.object({
   createSeparate: z.boolean().default(false),
 }).strict();
 
-export function createAssistantRouter(reader?: ReceptionSheetReader) {
+export function createAssistantRouter(reader?: ReceptionSheetReader, chat: AssistantChatReader = readAssistantChat) {
   const router = Router();
   router.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
   router.use(authenticateUser);
+  const chatUsage = new Map<string, { start: number; count: number; running: boolean }>();
+  router.post('/chat', async (req: AuthRequest, res, next) => {
+    let usage: { start: number; count: number; running: boolean } | undefined;
+    try {
+      const { userId, businessId } = req;
+      await assertAssistantBeta(userId!, businessId!);
+      const input = assistantChatInput.parse(req.body);
+      const scope = businessId + ':' + userId;
+      const now = Date.now();
+      for (const [key, value] of chatUsage) {
+        if (!value.running && now - value.start >= 60000) chatUsage.delete(key);
+      }
+      let quota = chatUsage.get(scope);
+      if (quota?.running || (quota?.count ?? 0) >= 12 || !quota && chatUsage.size >= 1000) {
+        throw new ApiError(429, 'Espera un momento antes de enviar otro mensaje.', 'ASSISTANT_CHAT_LIMIT');
+      }
+      if (!quota) {
+        quota = { start: now, count: 0, running: false };
+        chatUsage.set(scope, quota);
+      }
+      usage = quota;
+      usage.running = true;
+      usage.count++;
+      const canImport = req.role === 'admin';
+      const reply = await chat(input, canImport);
+      await assertAssistantBeta(userId!, businessId!);
+      res.json(validateAssistantReply(reply, canImport));
+    } catch (error) { next(error); }
+    finally { if (usage) usage.running = false; }
+  });
   router.get('/access', async (req: AuthRequest, res, next) => {
     try {
       res.json({ enabled: await assistantBetaEnabled(req.userId!, req.businessId!) });

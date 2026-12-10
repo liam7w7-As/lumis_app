@@ -41,12 +41,15 @@ function removeTemporary(uri: string) {
 }
 
 /** Bounded copy also works with the single content URI permission granted by Android's picker. */
-export async function selectCatalogPdf(signal?: AbortSignal): Promise<{ uri: string; name: string; fingerprint?: string } | null> {
+export async function selectCatalogPdf(signal?: AbortSignal, attachment?: DocumentPicker.DocumentPickerAsset): Promise<{ uri: string; name: string; fingerprint?: string } | null> {
   cancelled(signal);
-  const picked = await DocumentPicker.getDocumentAsync({ type: ['application/pdf', 'application/octet-stream'],
-    copyToCacheDirectory: Platform.OS !== 'android', multiple: false });
-  if (picked.canceled) { cancelled(signal); return null; }
-  const asset = picked.assets[0];
+  let asset = attachment;
+  if (!asset) {
+    const picked = await DocumentPicker.getDocumentAsync({ type: ['application/pdf', 'application/octet-stream'],
+      copyToCacheDirectory: Platform.OS !== 'android', multiple: false });
+    if (picked.canceled) { cancelled(signal); return null; }
+    asset = picked.assets[0];
+  }
   let destination: File | null = null;
   let reader: ReturnType<File['open']> | null = null, writer: ReturnType<File['open']> | null = null;
   try {

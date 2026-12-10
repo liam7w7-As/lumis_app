@@ -23,6 +23,7 @@ export interface SupplierCatalogImportProps {
   disabled?: boolean;
   suspended?: boolean;
   assistant?: boolean;
+  attachment?: DocumentPicker.DocumentPickerAsset;
   existingItems?: readonly SupplierCatalogItem[];
 }
 type Choice = { kind: 'sheet' | 'header' } | { kind: 'field'; field: ImportField };
@@ -40,7 +41,7 @@ export function SupplierCatalogImport(props: SupplierCatalogImportProps) {
   return <ImportWizard key={props.catalog.id} {...props} catalog={props.catalog} />;
 }
 
-function ImportWizard({ visible, catalog, onClose, onImport, disabled = false, suspended = false, assistant = false }: SupplierCatalogImportProps & { catalog: SupplierCatalog }) {
+function ImportWizard({ visible, catalog, onClose, onImport, disabled = false, suspended = false, assistant = false, attachment }: SupplierCatalogImportProps & { catalog: SupplierCatalog }) {
   const { colors } = useTheme();
   const [workbook, setWorkbook] = useState<ImportWorkbook | null>(null);
   const [filename, setFilename] = useState('');
@@ -88,21 +89,21 @@ function ImportWizard({ visible, catalog, onClose, onImport, disabled = false, s
     setSheetIndex(index); setHeaderIndex(header); setMapping(suggestMapping(next.rows[header] ?? []));
     setDrafts(null); setPage(0); setChoice(null); setError('');
   };
-  const pickFile = async () => {
+  const pickFile = async (selected?: DocumentPicker.DocumentPickerAsset) => {
     if (!resource.current.active || disabled || inFlight.current || !catalog) return;
     inFlight.current = true; setBusy(true); setError('');
     let pickedCopy: File | null = null;
     const active = () => resource.current.active;
     try {
-      const result = await DocumentPicker.getDocumentAsync({
+      const result = selected ? null : await DocumentPicker.getDocumentAsync({
         type: ['text/csv', 'text/comma-separated-values', 'application/csv', 'text/tab-separated-values', 'text/plain',
           'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.ms-excel', 'application/octet-stream'],
         // Android grants read access to this one content:// URI. Expo Go's picker copy
         // can land outside the scoped FileSystem cache, so read the authorized URI.
         copyToCacheDirectory: Platform.OS !== 'android', multiple: false,
       });
-      if (result.canceled || !active()) return;
-      const asset = result.assets[0];
+      if (result?.canceled || !active()) return;
+      const asset = selected ?? result?.assets[0];
       if (!asset || !/\.(?:csv|xlsx)$/i.test(asset.name)) throw new Error('Selecciona un archivo Excel .xlsx o CSV. Si tienes un .xls, guárdalo primero como .xlsx.');
       if (asset.name.length > 180) throw new Error('El nombre del archivo es demasiado largo. Acórtalo a menos de 180 caracteres.');
       const mime = asset.mimeType?.toLowerCase().split(';')[0].trim();
@@ -126,6 +127,13 @@ function ImportWizard({ visible, catalog, onClose, onImport, disabled = false, s
       if (active()) { inFlight.current = false; setBusy(false); }
     }
   };
+  const loadAttachment = useRef(pickFile);
+  useLayoutEffect(() => { loadAttachment.current = pickFile; });
+  useEffect(() => {
+    if (!attachment || disabled) return;
+    const timer = setTimeout(() => { void loadAttachment.current(attachment); }, 0);
+    return () => clearTimeout(timer);
+  }, [attachment, disabled]);
   const selectDelimiter = (delimiter: CsvDelimiter) => {
     if (!fileBytes.current || busy) return;
     try {

@@ -10,6 +10,7 @@ import { businessRouter } from './routes/business';
 import { clientsRouter } from './routes/clients';
 import { dashboardRouter } from './routes/dashboard';
 import { healthRouter } from './routes/health';
+import type { AssistantChatReader } from './lib/assistantChat';
 import { createAssistantRouter } from './routes/assistant';
 import { productsRouter } from './routes/products';
 import { recepcionRouter, receptionScanRouter } from './routes/recepcion';
@@ -31,7 +32,7 @@ import type { QuoteImageReader } from './lib/quoteVision';
 import { offlineSync } from './middlewares/offlineSync';
 import { requestShapeLimits } from './middlewares/requestShapeLimits';
 
-export function createApp(options: { quoteImageReader?: QuoteImageReader; receptionSheetReader?: ReceptionSheetReader; supplierCatalogImageReader?: SupplierCatalogImageReader } = {}) {
+export function createApp(options: { quoteImageReader?: QuoteImageReader; receptionSheetReader?: ReceptionSheetReader; supplierCatalogImageReader?: SupplierCatalogImageReader; assistantChatReader?: AssistantChatReader } = {}) {
   const app = express();
   app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
   app.use(cors({ origin: config.corsOrigin, exposedHeaders: ['X-Lumis-Offline-Version', 'X-Lumis-Document-Version', 'X-Lumis-Operation-Replayed'] }));
@@ -60,7 +61,7 @@ export function createApp(options: { quoteImageReader?: QuoteImageReader; recept
   app.use('/api/dashboard', dashboardRouter);
   app.use('/api/products', productsRouter);
   app.use('/api/assistant/catalog-scan', createSupplierCatalogScanRouter(options.supplierCatalogImageReader, true));
-  app.use('/api/assistant', createAssistantRouter(options.receptionSheetReader));
+  app.use('/api/assistant', createAssistantRouter(options.receptionSheetReader, options.assistantChatReader));
   app.use('/api/catalog/scan', createSupplierCatalogScanRouter(options.supplierCatalogImageReader));
   app.use('/api/catalog', supplierCatalogRouter);
   app.use('/api/modules/recepcion/scan', createReceptionModuleScanRouter(options.receptionSheetReader));

@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { DocumentPickerAsset } from 'expo-document-picker';
 import * as Network from 'expo-network';
 import { File } from 'expo-file-system';
 import type { SupplierCatalog, SupplierCatalogItem, SupplierCatalogItemInput } from '../../../../api/src/contracts/supplierCatalog';
@@ -28,6 +29,7 @@ export interface SupplierCatalogAiImportProps {
   unassigned?: boolean;
   assistant?: boolean;
   autoReadPdf?: boolean;
+  attachment?: DocumentPickerAsset;
   onClose(): void;
   onImport(items: SupplierCatalogItemInput[], source: { type: 'pdf' | 'images'; name: string }, draftKey?: string): Promise<void>;
 }
@@ -38,7 +40,7 @@ export function SupplierCatalogAiImport(props: SupplierCatalogAiImportProps) {
   return <ScanImportSession key={scope + token + props.catalog.id} {...props} catalog={props.catalog} token={token} scope={scope} />;
 }
 
-function ScanImportSession({ catalog, token, scope, disabled = false, suspended = false, unassigned = false, assistant = false, autoReadPdf = false, onClose, onImport }: SupplierCatalogAiImportProps & {
+function ScanImportSession({ catalog, token, scope, disabled = false, suspended = false, unassigned = false, assistant = false, autoReadPdf = false, attachment, onClose, onImport }: SupplierCatalogAiImportProps & {
   catalog: SupplierCatalog; token: string; scope: string;
 }) {
   const catalogs = useSupplierCatalog();
@@ -109,14 +111,15 @@ function ScanImportSession({ catalog, token, scope, disabled = false, suspended 
     catch (problem) { report(problem); }
     finally { if (alive.current) { work.current = false; setWorking(false); } }
   };
-  const choosePdf = async () => {
+  const choosePdf = async (selected?: DocumentPickerAsset) => {
     if (!allowed()) return;
+    if (selected && engine.current!.snapshot().draft.preparation) { setLocalError('Termina o descarta el PDF pendiente antes de añadir otro.'); return; }
     if (engine.current!.snapshot().draft.preparation) { setLocalError(null); setPdfFailed(false); setPdfAttempt(value => value + 1); return; }
     work.current = true; setWorking(true); setLocalError(null);
     const abort = new AbortController(); cancellation.current = abort;
     let picked: { uri: string; name: string; fingerprint?: string } | null = null;
     try {
-      picked = await selectCatalogPdf(abort.signal);
+      picked = await selectCatalogPdf(abort.signal, selected);
       if (!picked || !alive.current || abort.signal.aborted) return;
       if (engine.current!.snapshot().draft.pages.length >= CATALOG_SCAN_MAX_PAGES) throw new Error('Ya añadiste 50 páginas. Guarda esta parte antes de continuar.');
       if (picked.fingerprint && engine.current!.snapshot().draft.pages.some(page => page.fingerprint?.startsWith(picked!.fingerprint + ':'))) {
@@ -129,6 +132,17 @@ function ScanImportSession({ catalog, token, scope, disabled = false, suspended 
     } catch (problem) { report(problem); }
     finally { if (picked) await removeCatalogMedia(picked.uri); if (alive.current) { work.current = false; setWorking(false); } }
   };
+  const loadAttachment = useRef(choosePdf);
+  const lastAttachment = useRef<DocumentPickerAsset | undefined>(undefined);
+  useLayoutEffect(() => { loadAttachment.current = choosePdf; });
+  useEffect(() => {
+    if (!attachment || !state.ready || disabled || lastAttachment.current === attachment) return;
+    const timer = setTimeout(() => {
+      lastAttachment.current = attachment;
+      void loadAttachment.current(attachment);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [attachment, state.ready, disabled]);
   const chooseImages = async (source: 'camera' | 'library') => {
     if (!allowed() || preparation) return;
     work.current = true; setWorking(true); setLocalError(null);

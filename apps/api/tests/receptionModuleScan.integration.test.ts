@@ -54,11 +54,15 @@ test('el escaneo de Recepción integrada comparte cupos, reservas y sesiones con
   const { monthKey } = await import('../src/lib/plans');
   const { ApiError } = await import('../src/middlewares/errorHandler');
   const { createApp } = await import('../src/app');
-  let receptionReads = 0, quoteReads = 0;
+  let receptionReads = 0, quoteReads = 0, chatReads = 0;
   let receptionReader: ReceptionSheetReader = async () => sheet();
   let quoteReader: QuoteImageReader = async () => [{ name: 'Artículo', quantity: 1, unit: null, unitPrice: 0, codigoInterno: null }];
   const server = createApp({
     receptionSheetReader: async image => { receptionReads++; return receptionReader(image); },
+    assistantChatReader: async (input) => {
+      chatReads++;
+      return { text: 'Puedo preparar ese catálogo.', action: 'catalog', mode: 'markup', percent: 20, exportPdf: input.attachment === 'excel' };
+    },
     quoteImageReader: async image => { quoteReads++; return quoteReader(image); },
   }).listen(0, '127.0.0.1');
   await new Promise<void>(resolve => server.once('listening', resolve));
@@ -287,6 +291,10 @@ test('el escaneo de Recepción integrada comparte cupos, reservas y sesiones con
       assert.equal(response.status, status, await response.text());
     };
     assert.equal((await call(prefix + '/access', admin.token)).enabled, false);
+    const chat = (token: string, status = 200) => call(prefix + '/chat', token, 'POST',
+      { turns: [{ role: 'user', text: 'Súmale 20 por ciento y pásame el PDF' }], attachment: 'excel' }, status);
+    assert.equal((await chat(admin.token, 403)).code, 'ASSISTANT_DISABLED');
+    assert.equal(chatReads, 0);
     assert.equal((await read(scanId, 403)).code, 'ASSISTANT_DISABLED');
     await toggle(businessA, admin.id, true, 401, false);
     await toggle(businessB, admin.id, true, 404);
@@ -294,6 +302,14 @@ test('el escaneo de Recepción integrada comparte cupos, reservas y sesiones con
     await toggle(businessB, other.id, true);
     assert.equal((await call(prefix + '/access', admin.token)).enabled, true);
     assert.equal((await call(prefix + '/access', seller.token)).enabled, false);
+    const reply = await chat(admin.token);
+    assert.deepEqual(reply.pricing, { mode: 'markup', percent: 20, rounding: 'cent' });
+    assert.equal(reply.action, 'catalog');
+    assert.equal(reply.exportPdf, true);
+    await toggle(businessA, seller.id, true);
+    assert.equal((await chat(seller.token)).action, 'none');
+    assert.equal(await usage(), 0, 'Conversar no consume una lectura de ficha ni guarda datos.');
+    await toggle(businessA, seller.id, false);
     receptionReader = async () => ({ ...sheet('Plafón de prueba'), salePrice: null, unitCost: 12 });
     const before = receptionReads;
     await read(scanId);

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import type { DocumentPickerAsset } from 'expo-document-picker';
 import type { CatalogPricingRule, SupplierCatalogItemInput } from '../../../../api/src/contracts/supplierCatalog';
 import { useAuth } from '../../context/AuthContext';
 import { useBusiness } from '../../context/BusinessContext';
@@ -21,14 +22,14 @@ import { catalogSearchKey } from './catalogFormModel';
 
 type Review = { items: SupplierCatalogItemInput[]; source: QuickImportSource; draftKey?: string };
 type QuickImportProps = {
-  mode: 'file' | 'scan'; assistant?: boolean; pricing?: CatalogPricingRule; beforeSave?(): Promise<void>; onClose(): void; onSaved(supplierId: string, catalogId: string): void;
+  mode: 'file' | 'scan'; assistant?: boolean; attachment?: DocumentPickerAsset; pricing?: CatalogPricingRule; exportPdf?: boolean; beforeSave?(): Promise<void>; onClose(): void; onSaved(supplierId: string, catalogId: string): void;
 };
 export function SupplierCatalogQuickImport(props: QuickImportProps) {
   const { token, user } = useAuth();
   if (!token || !user || user.role !== 'admin') return null;
   return <QuickImportSession key={[token, user.businessId, user.id, user.role].join(':')} {...props} token={token} user={user} />;
 }
-function QuickImportSession({ mode, assistant = false, pricing, beforeSave, onClose, onSaved, token, user }: QuickImportProps & { token: string; user: User }) {
+function QuickImportSession({ mode, assistant = false, attachment, pricing, exportPdf = false, beforeSave, onClose, onSaved, token, user }: QuickImportProps & { token: string; user: User }) {
   const { business } = useBusiness();
   const state = useSupplierCatalog();
   const { colors } = useTheme();
@@ -101,8 +102,8 @@ function QuickImportSession({ mode, assistant = false, pricing, beforeSave, onCl
       {error ? <><Text style={{ color: colors.error }}>{error}</Text><PrimaryButton title="Reintentar" onPress={() => setAttempt(value => value + 1)} /></>
         : <ActivityIndicator color={colors.primary} />}
     </FormModal>}
-    {catalog && (mode === 'file' ? <SupplierCatalogImport visible assistant={assistant} catalog={catalog} suspended={!!review} disabled={!state.canManage}
-      onClose={close} onImport={requestAssignment} /> : <SupplierCatalogAiImport visible unassigned assistant={assistant} autoReadPdf={!!pricing} catalog={catalog} suspended={!!review}
+    {catalog && (mode === 'file' ? <SupplierCatalogImport visible assistant={assistant} attachment={attachment} catalog={catalog} suspended={!!review} disabled={!state.canManage}
+      onClose={close} onImport={requestAssignment} /> : <SupplierCatalogAiImport visible unassigned assistant={assistant} attachment={attachment} autoReadPdf={!!attachment || !!pricing} catalog={catalog} suspended={!!review}
       disabled={!state.canManage} onClose={close} onImport={requestAssignment} />)}
     <FormModal visible={!!review} title="Guardar catálogo" icon="albums-outline" onClose={cancelAssignment}>
       <Text style={[styles.caption, { color: colors.muted }]}>{review?.items.length} artículos revisados · {review?.source.name}</Text>
@@ -116,11 +117,11 @@ function QuickImportSession({ mode, assistant = false, pricing, beforeSave, onCl
       {pricedReview?.result && pricing && <Text style={[styles.caption, { color: colors.muted }]}>
         {pricing.mode === 'markup' ? 'Recargo' : 'Margen'} del {pricing.percent} % · {pricedReview.result.calculated} precios calculados.
         {pricedReview.result.missingCost ? ' Los artículos sin costo conservan su precio de venta.' : ''}
-        {pricedReview.result.unpriced ? ' Los que no tienen precio saldrán como «Consultar precio».' : ''}
+        {pricedReview.result.unpriced ? ' Los que no tienen precio quedan pendientes.' : ''}
       </Text>}
       {!!pricedReview?.error && <Text accessibilityRole="alert" style={{ color: colors.error }}>{pricedReview.error}</Text>}
       {!!error && <Text accessibilityRole="alert" style={{ color: colors.error }}>{error}</Text>}
-      <PrimaryButton title={busy ? 'Guardando…' : pricing ? 'Guardar y generar PDF' : 'Guardar catálogo'} disabled={busy || !state.canManage || !!pricedReview?.error} onPress={() => { void save(); }} />
+      <PrimaryButton title={busy ? 'Guardando…' : exportPdf ? 'Guardar y generar PDF' : 'Guardar catálogo'} disabled={busy || !state.canManage || !!pricedReview?.error} onPress={() => { void save(); }} />
       <Pressable accessibilityRole="button" disabled={busy} onPress={cancelAssignment} style={styles.back}><Text style={{ color: colors.primary }}>Volver a la revisión</Text></Pressable>
     </FormModal>
   </>;

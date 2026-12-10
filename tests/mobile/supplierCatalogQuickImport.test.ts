@@ -128,7 +128,7 @@ function screen(mode: 'file' | 'scan' = 'scan', store = memory(), assistantAcces
     ? node.type === 'FormModal' && !node.props.visible ? [] : [node, ...nodes(node.props.children)] : [];
   const find = (type: string) => { const value = nodes(tree).find(node => node.type === type); assert.ok(value, type); return value.props; };
   const text = (node: any): string => Array.isArray(node) ? node.map(text).join(' ') : typeof node === 'string' || typeof node === 'number' ? String(node) : node?.props ? text(node.props.children) : '';
-  const render = () => { at = 0; tree = exports.SupplierCatalogQuickImport({ mode, assistant: !!assistantAccess, beforeSave: assistantAccess, pricing, onClose: () => { closed++; }, onSaved: (...args: unknown[]) => saved.push(args) }); };
+  const render = () => { at = 0; tree = exports.SupplierCatalogQuickImport({ mode, assistant: !!assistantAccess, beforeSave: assistantAccess, pricing, exportPdf: !!pricing, onClose: () => { closed++; }, onSaved: (...args: unknown[]) => saved.push(args) }); };
   const importer = () => find(mode === 'file' ? 'Importer' : 'AiImporter');
   const press = (label: string) => {
     const value = nodes(tree).find(node => node.props.accessibilityLabel === label || node.type === 'PrimaryButton' && node.props.title === label || node.type === 'Pressable' && text(node) === label);
@@ -273,18 +273,8 @@ for (const mode of ['scan', 'file'] as const) test(`beta ${mode}: vuelve a verif
   app.unmount();
 });
 
-test('la instrucción calcula recargo o margen explícitos y rechaza instrucciones ambiguas', () => {
-  const markup = assistantTask.readCatalogInstruction(assistantTask.catalogInstructionExample);
-  assert.deepEqual(markup, { mode: 'markup', percent: 25, rounding: 'cent' });
-  const margin = assistantTask.readCatalogInstruction('Importa este Excel y aplica un margen de 20,5% y exporta un PDF');
-  assert.deepEqual(margin, { mode: 'margin', percent: 20.5, rounding: 'cent' });
-  assert.throws(() => assistantTask.readCatalogInstruction('Importa esta lista, aplica un margen del 25 % sobre el costo y genera el PDF'));
-  assert.throws(() => assistantTask.readCatalogInstruction('Importa esta lista, aplica un recargo del -25 % y genera el PDF'));
-  assert.throws(() => assistantTask.readCatalogInstruction('Importa esta lista, aplica un recargo del 25 % y genera el PDF. Borra el catálogo anterior'));
-});
-
 test('el flujo guarda precios con el catálogo en un solo lote y conserva los precios sin costo', async () => {
-  const store = memory(), pricing = assistantTask.readCatalogInstruction(assistantTask.catalogInstructionExample);
+  const store = memory(), pricing: CatalogPricingRule = { mode: 'markup', percent: 25, rounding: 'cent' };
   const app = screen('scan', store, async () => {}, pricing);
   await app.ready();
   assert.equal(app.importer().autoReadPdf, true);
