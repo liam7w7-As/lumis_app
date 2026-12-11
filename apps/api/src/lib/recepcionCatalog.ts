@@ -270,7 +270,8 @@ async function saveProduct(
   }
 }
 
-export async function syncRecepcionCatalog(user: RecepcionUser, operation: CatalogOperation, authorize?: ReceptionCatalogAuthorization) {
+export async function syncRecepcionCatalog(user: RecepcionUser, operation: CatalogOperation, authorize?: ReceptionCatalogAuthorization,
+  auditLot?: (connection: PoolConnection) => Promise<void>) {
   await inTransaction(async connection => {
     const actor = authorize ? await authorize(connection) : user;
     if (actor.role !== 'admin' && (operation.kind !== 'set-art' || !operation.done)) {
@@ -300,6 +301,7 @@ export async function syncRecepcionCatalog(user: RecepcionUser, operation: Catal
       return;
     }
     await addLot(connection, actor.businessId, operation.lot, operation.supplier);
+    if (auditLot) await auditLot(connection);
   });
   return { ok: true };
 }

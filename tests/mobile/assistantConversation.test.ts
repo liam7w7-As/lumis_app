@@ -5,8 +5,13 @@ import { DatabaseSync } from 'node:sqlite';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { assistantFirstName } from '../../apps/api/src/contracts/assistantChat';
+import type { AssistantBusinessTools } from '../../apps/mobile/src/components/AssistantConversation';
 
 test('el asistente envía fotos y recupera el historial por cuenta con contexto corto', async t => {
+  class TestApiError extends Error {
+    constructor(readonly status: number, message: string, readonly code: string) { super(message); }
+  }
+  let businessTools: AssistantBusinessTools | undefined;
   let cursor = 0;
   let scope = 'company-1:user-1';
   let id = 0;
@@ -42,12 +47,14 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
     '../../../api/src/contracts/assistantChat': { assistantFirstName },
     '../theme/ThemeContext': { useTheme: () => ({ colors: { primary: '#7355ff' } }) },
     '../offline/runtime': { rememberAssistantProduct: async () => {} },
-    '../lib/api': { requestOnline: async (path: string, options: any) => {
+    '../lib/api': { ApiError: TestApiError, requestOnline: async (path: string, options: any) => {
       requests.push(JSON.parse(JSON.stringify(options.body)));
       if (path.endsWith('/product-sheet')) return { data: {} };
       if (path.endsWith('/products')) return { data: options.body.preview
         ? { state: 'review', name: 'Plafón', price: 12, candidates: [] }
         : { state: 'saved', product: { id: 1, name: 'Plafón' } } };
+      if (options.body.businessTools) return { data: { text: 'Preparando la revisión.', action: 'none',
+        task: { kind: 'change_prices', amount: 16 }, pricing: null, exportPdf: false } };
       return { data: { text: 'Veo la foto, Ana.', action: options.body.attachment === 'photo' ? 'product' : 'none', pricing: null, exportPdf: false } };
     } },
     '../supplierCatalog/ids': { createSupplierCatalogId: () => String(++id) }, './AppModal': { AppModal: 'AppModal' },
@@ -72,7 +79,7 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
   const exports = load('../../apps/mobile/src/components/AssistantConversation.tsx', modules);
   const render = () => {
     cursor = 0;
-    const tree = exports.AssistantConversation({ visible: true, token: 'local', historyScope: scope, accountName: 'Ana Pérez', onThreadChange() {} });
+    const tree = exports.AssistantConversation({ visible: true, token: 'local', historyScope: scope, accountName: 'Ana Pérez', businessTools, onThreadChange() {} });
     effects.splice(0).forEach(effect => effect());
     return tree;
   };
@@ -143,4 +150,28 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
   assert.doesNotMatch(JSON.stringify(render()), /¿Qué recuerdas\?/);
   await remount('company-1:user-1');
   assert.match(JSON.stringify(render()), /¿Qué recuerdas\?/);
+
+  const sent: string[] = [];
+  businessTools = {
+    prepare: async () => ({ message: 'Revisa el cambio.', lines: ['Plafón · 12 → 16'],
+      write: { kind: 'change_prices', changes: [{ id: 1, previous: 12, price: 16 }] } }),
+    confirm: async (_task, operationId) => {
+      sent.push(operationId);
+      if (sent.length === 1) throw new TestApiError(0, 'Se cortó la conexión.', 'NETWORK_ERROR');
+      return { message: 'Precio actualizado.' };
+    },
+    open() {}, share: async () => {}, money: value => String(value),
+  };
+  find('Mensaje al asistente').props.onChangeText('Cambia el precio a 16');
+  find('Enviar mensaje').props.onPress();
+  await settle();
+  assert.equal(sent.length, 0);
+  nodes(render()).find(node => node.props.title === 'Confirmar').props.onPress();
+  await settle();
+  assert.equal(sent.length, 1);
+  await remount();
+  nodes(render()).find(node => node.props.title === 'Retomar confirmación').props.onPress();
+  await settle();
+  assert.deepEqual(sent, [sent[0], sent[0]]);
+  assert.match(JSON.stringify(render()), /Precio actualizado/);
 });

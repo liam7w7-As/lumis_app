@@ -5,6 +5,7 @@ import { config } from '../config';
 import { pool } from '../db/pool';
 import { ApiError } from './errorHandler';
 import { requireAuth, type AuthRequest } from './requireAuth';
+import { assertAssistantBeta } from '../lib/assistantBeta';
 
 type DocumentRef = { kind: 'quotes' | 'sales'; id: number };
 const writes = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -65,13 +66,15 @@ export function offlineSync(req: AuthRequest, res: Response, next: NextFunction)
   });
 
   async function prepare() {
+    const assistantTask = req.get('X-Lumis-Assistant-Task');
+    if (assistantTask) await assertAssistantBeta(req.userId!, req.businessId!);
     // Replays return before the route runs, so repeat the current administrator
     // restriction of these write-only administration endpoints here as well.
     if (mutation && /^\/api\/(business|agents|branches|auth\/users)(?:\/|$)/.test(req.originalUrl) && req.role !== 'admin') {
       throw new ApiError(403, 'Solo el administrador puede realizar esta acción');
     }
     const identity = [req.businessId!, req.userId!, operation];
-    const fingerprint = hash({ method: req.method, path: req.originalUrl, body: req.body ?? null });
+    const fingerprint = hash({ method: req.method, path: req.originalUrl, body: req.body ?? null, ...(assistantTask ? { assistantTask } : {}) });
     let claimed = false;
     let conn: Connection | undefined;
     let lockName: string | undefined;

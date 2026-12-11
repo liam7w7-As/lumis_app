@@ -4,6 +4,7 @@ import { reconcileCreditSale } from '../lib/saleTotals';
 import { documentClient, documentClientSchema, readClientDetails } from '../lib/documentClient';
 import { Router } from 'express';
 import { consumeUsage, assertWritable } from '../lib/licenses';
+import { assistantWriteId, auditAssistantWrite } from '../lib/assistantAudit';
 import { documentDateSchema } from '../lib/documentDate';
 import { registerItemActions } from './itemActions';
 import { PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
@@ -444,11 +445,12 @@ salesRouter.post('/:id/deliver', requireAuth, async (req: AuthRequest, res, next
   try {
     const id = parseId(req.params.id);
     await conn.beginTransaction();
+    const assistantId = await assistantWriteId(req, conn, 'delivery');
     // Mismo orden de bloqueo que creación/duplicación: licencia antes del documento.
     await assertWritable(req.businessId!,req.userId!,conn,true);
     const [rows] = await conn.query<SaleRow[]>(
-      'SELECT id, estado, entregada_at FROM sales WHERE id = ? FOR UPDATE',
-      [id],
+      'SELECT id, estado, entregada_at FROM sales WHERE id = ? AND business_id=? FOR UPDATE',
+      [id, req.businessId],
     );
     const sale = rows[0];
     if (!sale) {
@@ -466,6 +468,8 @@ salesRouter.post('/:id/deliver', requireAuth, async (req: AuthRequest, res, next
       'SELECT entregada_at FROM sales WHERE id = ?',
       [id],
     );
+    if (assistantId && !sale.entregada_at) await auditAssistantWrite(conn, { businessId: req.businessId!, userId: req.userId! },
+      assistantId, 'delivery', { saleId: id, deliveredAt: toIso(after[0]?.entregada_at ?? null) });
     await conn.commit();
     res.json({ ok: true, entregadaAt: toIso(after[0]?.entregada_at ?? null) });
   } catch (err) {
@@ -522,9 +526,11 @@ salesRouter.post('/:id/payments', requireAuth, async (req: AuthRequest, res, nex
     const { monto, nota } = addPaymentSchema.parse(req.body);
 
     await conn.beginTransaction();
+    const assistantId = await assistantWriteId(req, conn, 'add_payment');
+    if (assistantId) await assertWritable(req.businessId!, req.userId!, conn, true);
     const [sRows] = await conn.query<RowDataPacket[]>(
-      'SELECT id, total, estado, metodo_pago FROM sales WHERE id = ? FOR UPDATE',
-      [saleId],
+      'SELECT id, total, estado, estado_pago, metodo_pago FROM sales WHERE id = ? AND business_id=? FOR UPDATE',
+      [saleId, req.businessId],
     );
     const sale = sRows[0];
     if (!sale) {
@@ -536,12 +542,21 @@ salesRouter.post('/:id/payments', requireAuth, async (req: AuthRequest, res, nex
     if (sale.metodo_pago !== 'por_pagar') {
       throw badRequest('Solo las ventas con método "Por pagar" admiten abonos');
     }
+    let previousBalance: number | null = null;
+    if (assistantId) {
+      if (sale.estado_pago !== 'por_cobrar') throw conflict('La venta ya está pagada.');
+      const [payments] = await conn.query<RowDataPacket[]>('SELECT COALESCE(SUM(monto),0) AS paid FROM sale_payments WHERE sale_id=?', [saleId]);
+      previousBalance = round2(Number(sale.total) - Number(payments[0].paid));
+      if (round2(monto) !== monto || monto > previousBalance) throw conflict('El monto supera el saldo actual o tiene más de dos decimales.');
+    }
 
     const [ins] = await conn.query<ResultSetHeader>(
       'INSERT INTO sale_payments (sale_id, monto, nota) VALUES (?, ?, ?)',
       [saleId, round2(monto), nota ?? null],
     );
     const recalc = await recalcPaid(conn, saleId, Number(sale.total));
+    if (assistantId) await auditAssistantWrite(conn, { businessId: req.businessId!, userId: req.userId! },
+      assistantId, 'add_payment', { saleId, paymentId: ins.insertId, amount: monto, previousBalance, balance: recalc.saldo });
 
     await conn.commit();
     res.status(201).json({

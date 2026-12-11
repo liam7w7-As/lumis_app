@@ -2,11 +2,28 @@ import type { CatalogPricingRule } from './catalogPricing';
 
 export type AssistantAttachmentKind = 'photo' | 'pdf' | 'excel';
 export type AssistantChatTurn = { role: 'user' | 'assistant'; text: string };
+export const assistantTaskKinds = ['find_products', 'change_prices', 'draft_quote', 'find_sales', 'add_payment',
+  'delivery', 'receive_lot', 'dashboard', 'compare_catalog'] as const;
+export type AssistantTask = {
+  kind: typeof assistantTaskKinds[number];
+  query?: string | null;
+  target?: string | null;
+  client?: string | null;
+  reference?: number | null;
+  amount?: number | null;
+  quantity?: number | null;
+  unitCost?: number | null;
+  date?: string | null;
+  period?: 'hoy' | 'semana' | 'mes' | null;
+  pendingOnly?: boolean | null;
+  lines?: { query: string | null; id: number | null; value: number | null }[] | null;
+};
 export type AssistantChatReply = {
   text: string;
   action: 'none' | 'product' | 'catalog';
   exportPdf: boolean;
   pricing: CatalogPricingRule | null;
+  task?: AssistantTask;
 };
 
 export const ASSISTANT_PHOTO_BYTES = 500_000;

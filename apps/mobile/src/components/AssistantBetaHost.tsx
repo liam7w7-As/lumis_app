@@ -5,13 +5,18 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router, usePathname } from 'expo-router';
 import { useAuth } from '../context/AuthContext';
+import { useMoney } from '../context/BusinessContext';
 import { useTheme } from '../theme/ThemeContext';
 import { requestOnline, ApiError } from '../lib/api';
 import { API_URL, IS_NOVALED } from '../lib/backend';
+import { prepareAssistantBusinessTask } from '../lib/assistantBusiness';
+import { confirmAssistantWrite, shareAssistantPdf } from '../lib/assistantExecution';
+import { useReceptionCatalog } from '../../../recepcion/src/context/ReceptionCatalogProvider';
 import { useSupplierCatalog } from '../supplierCatalog/SupplierCatalogProvider';
 import { AssistantConversation, type AssistantAttachment } from './AssistantConversation';
 import { SupplierCatalogExport } from '../supplierCatalog/export/SupplierCatalogExport';
 import { SupplierCatalogQuickImport } from '../supplierCatalog/ui/SupplierCatalogQuickImport';
+import { createSupplierCatalogId } from '../supplierCatalog/ids';
 import { PrimaryButton } from './PrimaryButton';
 
 const endpoint = '/api/assistant';
@@ -29,12 +34,16 @@ function AssistantAccess({ token, historyScope }: { token: string; historyScope:
   const insets = useSafeAreaInsets();
   const path = usePathname();
   const [enabled, setEnabled] = useState(false);
+  const [businessEnabled, setBusinessEnabled] = useState(false);
   const [open, setOpen] = useState(false);
   const [savedCatalog, setSavedCatalog] = useState<string | null>(null);
   const [activity, setActivity] = useState('');
   const [taskAttachment, setTaskAttachment] = useState<AssistantAttachment | null>(null);
+  const [compareTo, setCompareTo] = useState<string | null | undefined>();
   const { user } = useAuth();
   const { canManage, snapshot } = useSupplierCatalog();
+  const { refresh: refreshReception } = useReceptionCatalog();
+  const money = useMoney();
   const [exportPdf, setExportPdf] = useState(false);
   const [pricing, setPricing] = useState<CatalogPricingRule | undefined>();
   const catalogForExport = snapshot.catalogs.find(catalog => catalog.id === savedCatalog);
@@ -44,17 +53,20 @@ function AssistantAccess({ token, historyScope }: { token: string; historyScope:
     const controller = new AbortController();
     const result = (async () => {
       let allowed: boolean;
+      let businessTools = false;
       try {
-        const { data } = await requestOnline<{ enabled: boolean }>(endpoint + '/access', {
+        const { data } = await requestOnline<{ enabled: boolean; businessTools?: boolean }>(endpoint + '/access?capabilities=1', {
           token, timeoutMs: 6000, signal: controller.signal,
         });
         allowed = data?.enabled === true;
+        businessTools = data?.businessTools === true;
       } catch (error) {
         if (!(error instanceof ApiError) || ![401, 403, 404].includes(error.status)) return false;
         allowed = false;
       }
       if (controller.signal.aborted) return false;
       setEnabled(allowed);
+      setBusinessEnabled(allowed && businessTools);
       if (!allowed) { setOpen(false); setTaskAttachment(null); setSavedCatalog(null); }
       return allowed;
     })().finally(() => {
@@ -85,6 +97,25 @@ function AssistantAccess({ token, historyScope }: { token: string; historyScope:
     </Pressable>
     <AssistantConversation visible={open} token={token} historyScope={historyScope} accountName={user?.name}
       onClose={() => setOpen(false)} onRevoke={revoke} onThreadChange={() => { setActivity(''); setSavedCatalog(null); setTaskAttachment(null); }}
+      businessTools={businessEnabled ? {
+        prepare: (task, selected, page, signal) => prepareAssistantBusinessTask(task, {
+          selected, page, admin: user?.role === 'admin', money, catalog: snapshot, createId: createSupplierCatalogId,
+          read: target => requestOnline(target, { token, signal }),
+        }),
+        confirm: async (task, id, signal) => {
+          const result = await confirmAssistantWrite(task, id, token, signal);
+          if (task.kind === 'receive_lot') void refreshReception().catch(() => {});
+          return result;
+        },
+        open: document => {
+          setOpen(false);
+          const id = String(document.id);
+          if (document.kind === 'quote') router.push({ pathname: '/quotes/[id]', params: { id } });
+          else if (document.kind === 'delivery') router.push({ pathname: '/pos/[id]/delivery', params: { id, signature: 'asesor' } });
+          else router.push({ pathname: '/pos/[id]', params: { id } });
+        },
+        share: shareAssistantPdf, money,
+      } : undefined}
       onAction={(reply, attachment) => {
         if (reply.action !== 'catalog' || attachment.kind === 'photo' || user?.role !== 'admin' || !canManage) {
           setActivity('Tu cuenta o el estado de sincronización no permite guardar este catálogo.');
@@ -92,6 +123,7 @@ function AssistantAccess({ token, historyScope }: { token: string; historyScope:
         }
         setExportPdf(reply.exportPdf);
         setPricing(reply.pricing ?? undefined);
+        setCompareTo(reply.task?.kind === 'compare_catalog' ? reply.task.query ?? null : undefined);
         setSavedCatalog(null);
         setActivity('');
         setTaskAttachment(attachment);
@@ -99,7 +131,7 @@ function AssistantAccess({ token, historyScope }: { token: string; historyScope:
       }}>
       {user?.role === 'admin' && taskAttachment && taskAttachment.kind !== 'photo' && <SupplierCatalogQuickImport assistant inline
         key={taskAttachment.asset.uri} mode={taskAttachment.kind === 'pdf' ? 'scan' : 'file'} attachment={taskAttachment.asset}
-        pricing={pricing} exportPdf={exportPdf} beforeSave={authorize}
+        pricing={pricing} exportPdf={exportPdf} compareTo={compareTo} beforeSave={authorize}
         onClose={() => setTaskAttachment(null)}
         onSaved={(_supplierId, catalogId) => {
           setTaskAttachment(null);

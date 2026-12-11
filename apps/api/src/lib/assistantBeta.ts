@@ -4,10 +4,10 @@ import { ApiError } from '../middlewares/errorHandler';
 
 async function assistantBetaAccount(userId: number, businessId: number, db: PoolConnection | typeof pool = pool, lock = false) {
   const [rows] = await db.query<RowDataPacket[]>(
-    'SELECT enabled, assistant_beta, name FROM users WHERE id=? AND business_id=?' + (lock ? ' FOR UPDATE' : ''),
+    'SELECT enabled, assistant_beta, name, role FROM users WHERE id=? AND business_id=?' + (lock ? ' FOR UPDATE' : ''),
     [userId, businessId],
   );
-  return rows[0]?.enabled && rows[0]?.assistant_beta ? { name: rows[0].name as string } : null;
+  return rows[0]?.enabled && rows[0]?.assistant_beta ? { name: rows[0].name as string, role: rows[0].role as 'admin' | 'seller' } : null;
 }
 
 export async function assistantBetaEnabled(userId: number, businessId: number) {

@@ -20,6 +20,9 @@ const hasConnection = (value: Network.NetworkState) => value.isConnected !== fal
 export async function rememberAssistantProduct(token: string, product: Product) {
     if (engine && engine === getOfflineGateway(token)) await engine.rememberProduct(product);
 }
+export async function refreshAssistantRecords(token: string) {
+    if (engine && engine === getOfflineGateway(token)) await engine.refresh();
+}
 export async function retryOffline() {
     const current = engine;
     if (!current) return;

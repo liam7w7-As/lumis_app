@@ -1,12 +1,14 @@
 import { openDatabaseAsync } from 'expo-sqlite';
 import type { AssistantChatTurn } from '../../../api/src/contracts/assistantChat';
+import type { AssistantBusinessResult, AssistantWrite } from './assistantBusiness';
 
 export const ASSISTANT_HISTORY_LIMIT = 20;
 export const ASSISTANT_TURN_LIMIT = 40;
 export const ASSISTANT_CONTEXT_LIMIT = 7;
 
-export type ConversationTurn = AssistantChatTurn & { attachmentLabel?: string };
-export type AssistantThread = { id: string; title: string; turns: ConversationTurn[] };
+export type ConversationTurn = AssistantChatTurn & { attachmentLabel?: string; context?: string };
+export type PendingAssistantWrite = { id: string; result: AssistantBusinessResult & { write: AssistantWrite } };
+export type AssistantThread = { id: string; title: string; turns: ConversationTurn[]; pendingBusiness?: PendingAssistantWrite };
 export type AssistantHistory = { activeId: string | null; threads: AssistantThread[] };
 
 let database: ReturnType<typeof openDatabaseAsync> | undefined;
@@ -47,6 +49,11 @@ export function updateAssistantThread(history: AssistantHistory, id: string, tur
   const previous = history.threads.find(thread => thread.id === id);
   const first = turns.find(turn => turn.role === 'user');
   const title = previous?.title ?? (first?.text || 'Conversación').replace(/\s+/g, ' ').slice(0, 64);
-  const thread = { id, title, turns: turns.slice(-ASSISTANT_TURN_LIMIT) };
-  return { activeId: id, threads: [thread, ...history.threads.filter(item => item.id !== id)].slice(0, ASSISTANT_HISTORY_LIMIT) };
+  const thread = { ...previous, id, title, turns: turns.slice(-ASSISTANT_TURN_LIMIT) };
+  const recent = [thread, ...history.threads.filter(item => item.id !== id)];
+  return { activeId: id, threads: recent.filter((item, index) => index < ASSISTANT_HISTORY_LIMIT || !!item.pendingBusiness) };
+}
+
+export function setPendingAssistantWrite(history: AssistantHistory, threadId: string, pendingBusiness?: PendingAssistantWrite): AssistantHistory {
+  return { ...history, threads: history.threads.map(thread => thread.id === threadId ? { ...thread, pendingBusiness } : thread) };
 }

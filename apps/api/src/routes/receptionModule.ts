@@ -4,6 +4,8 @@ import type { PoolConnection } from 'mysql2/promise';
 import { pool } from '../db/pool';
 import { authenticateUser, requireAdmin, type AuthRequest } from '../middlewares/requireAuth';
 import { recepcionTextSize } from '../lib/recepcionAccounts';
+import { assistantWriteId, auditAssistantWrite } from '../lib/assistantAudit';
+import { badRequest } from '../middlewares/errorHandler';
 import { catalogId, catalogOperation, type CatalogOperation } from '../lib/recepcionCatalogSchema';
 import { getRecepcionCatalog, getRecepcionProductPhoto, receptionPhotoIndex, syncRecepcionCatalog } from '../lib/recepcionCatalog';
 import {
@@ -68,6 +70,14 @@ receptionModuleRouter.post('/catalog/sync', async (req: AuthRequest, res, next) 
     const member = await membership(req);
     const operation = catalogOperation.parse(req.body);
     const authorization = catalogAuthorization(req, member, operation);
-    res.json({ ...await syncRecepcionCatalog(catalogUser(member), operation, authorization.check), role: authorization.role });
+    const assistant = req.get('X-Lumis-Assistant-Task');
+    if (assistant && operation.kind !== 'add-lot') throw badRequest('Solo se puede confirmar un lote de Recepción en esta acción.');
+    const check = async (connection: PoolConnection) => {
+      if (assistant && await assistantWriteId(req, connection, 'receive_lot') !== operation.id) throw badRequest('La confirmación corresponde a otro lote.');
+      return authorization.check(connection);
+    };
+    const audit = assistant && operation.kind === 'add-lot' ? (connection: PoolConnection) => auditAssistantWrite(connection,
+      { businessId: req.businessId!, userId: req.userId! }, operation.id, 'receive_lot', operation.lot) : undefined;
+    res.json({ ...await syncRecepcionCatalog(catalogUser(member), operation, check, audit), role: authorization.role });
   } catch (error) { next(error); }
 });

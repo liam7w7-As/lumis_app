@@ -9,6 +9,7 @@ import { readAssistantProductPhoto, receptionSheetSchema, type ReceptionSheetRea
 import { ApiError, notFound } from '../middlewares/errorHandler';
 import { authenticateUser, type AuthRequest } from '../middlewares/requireAuth';
 import { createReceptionModuleScanRouter } from './receptionModuleScan';
+import { assistantBusinessRouter } from './assistantBusiness';
 
 const productColumns = 'id,name,price,description,stock,unit,codigo_interno AS codigoInterno,marca,procedencia';
 
@@ -24,6 +25,7 @@ export function createAssistantRouter(reader?: ReceptionSheetReader, chat: Assis
   const router = Router();
   router.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
   router.use(authenticateUser);
+  router.use('/tasks', assistantBusinessRouter);
   const chatUsage = new Map<string, { start: number; count: number; running: boolean }>();
   router.post('/chat', async (req: AuthRequest, res, next) => {
     let usage: { start: number; count: number; running: boolean } | undefined;
@@ -50,13 +52,14 @@ export function createAssistantRouter(reader?: ReceptionSheetReader, chat: Assis
       const canImport = req.role === 'admin';
       const reply = await chat(input, canImport, account.name);
       await assertAssistantBeta(userId!, businessId!);
-      res.json(validateAssistantReply(reply, canImport));
+      res.json(validateAssistantReply(reply, canImport, input.businessTools));
     } catch (error) { next(error); }
     finally { if (usage) usage.running = false; }
   });
   router.get('/access', async (req: AuthRequest, res, next) => {
     try {
-      res.json({ enabled: await assistantBetaEnabled(req.userId!, req.businessId!) });
+      const enabled = await assistantBetaEnabled(req.userId!, req.businessId!);
+      res.json({ enabled, ...(req.query.capabilities === '1' && enabled ? { businessTools: true } : {}) });
     } catch (error) { next(error); }
   });
   router.use('/product-sheet', createReceptionModuleScanRouter(reader ?? readAssistantProductPhoto, true));

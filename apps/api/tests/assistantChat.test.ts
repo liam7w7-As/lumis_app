@@ -1,6 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assistantChatInput, readAssistantChat } from '../src/lib/assistantChat';
+import { assistantChatInput, readAssistantChat, validateAssistantReply } from '../src/lib/assistantChat';
+
+test('el contrato del chat habilita tareas concretas y deja catálogos para administradores', () => {
+  const envelope = { text: 'Preparando revisión.', action: 'none', mode: null, percent: null, exportPdf: false };
+  const task = { kind: 'change_prices', lines: [{ query: null, id: 12, value: 30 }] };
+  assert.deepEqual(validateAssistantReply({ ...envelope, task }, true, true).task, task);
+  assert.equal(validateAssistantReply({ ...envelope, task }, true).task, undefined);
+  assert.equal(validateAssistantReply({ ...envelope, task: { kind: 'compare_catalog' } }, false, true).task, undefined);
+  assert.throws(() => validateAssistantReply({ ...envelope, task: { kind: 'add_payment', amount: -2 } }, true, true), /respuesta incompleta/);
+  assert.throws(() => validateAssistantReply({ ...envelope, task: { kind: 'run_sql' } }, true, true), /respuesta incompleta/);
+});
 
 test('el chat envía la imagen real y solo el primer nombre de la cuenta al lector', async t => {
   const originalKey = process.env.OPENAI_API_KEY;

@@ -61,6 +61,8 @@ test('el escaneo de Recepción integrada comparte cupos, reservas y sesiones con
     receptionSheetReader: async image => { receptionReads++; return receptionReader(image); },
     assistantChatReader: async (input, _canImport, accountName) => {
       chatReads++;
+      if (input.businessTools) return { text: 'Voy a buscar focos.', action: 'none', mode: null, percent: null, exportPdf: false,
+        task: { kind: 'find_products', query: 'foco' } };
       if (input.photo) {
         assert.equal(input.attachment, 'photo');
         assert.equal(input.photo.ext, 'png');
@@ -363,6 +365,85 @@ test('el escaneo de Recepción integrada comparte cupos, reservas y sesiones con
     } finally { gate.finish(); }
     assert.equal((await running).code, 'ASSISTANT_DISABLED');
     assert.equal(await usage(), 4);
+  });
+
+  await t.test('las herramientas del chat aíslan empresas, confirman cambios una sola vez y dejan auditoría', async () => {
+    await reset();
+    const tasks = '/api/assistant/tasks';
+    await call(tasks + '/products?search=foco', admin.token, 'GET', undefined, 403);
+    await db.execute('UPDATE users SET assistant_beta=1 WHERE id IN (?,?,?)', [admin.id, other.id, seller.id]);
+    assert.deepEqual(await call('/api/assistant/access?capabilities=1', admin.token), { enabled: true, businessTools: true });
+    const intent = await call('/api/assistant/chat', admin.token, 'POST', {
+      turns: [{ role: 'user', text: 'Muéstrame los focos' }], attachment: null, businessTools: true,
+    });
+    assert.deepEqual(intent.task, { kind: 'find_products', query: 'foco' });
+    const insertProduct = async (businessId: number, userId: number, name: string, description: string) =>
+      (await db.execute<ResultSetHeader>('INSERT INTO products (business_id,user_id,name,description,price,stock,unit) VALUES (?,?,?,?,12,0,?)',
+        [businessId, userId, name, description, 'Unidad']))[0].insertId;
+    const first = await insertProduct(businessA, admin.id, 'Foco cálido', 'LED 12 W');
+    const second = await insertProduct(businessA, admin.id, 'Foco frío', 'LED 18 W');
+    const foreign = await insertProduct(businessB, other.id, 'Foco privado', 'LED 12 W');
+    const found = await call(tasks + '/products?search=foco%20LED%2012', admin.token);
+    assert.deepEqual(found.products.map((product: RowDataPacket) => product.id), [first]);
+    assert.equal((await call(tasks + '/products?search=%25', admin.token)).total, 0);
+    const price = (token: string, body: unknown, status = 200) => call(tasks + '/prices', token, 'POST', body, status);
+    const changes = [{ id: first, previous: 12, price: 15 }, { id: second, previous: 12, price: 21 }];
+    await price(seller.token, { operationId: randomUUID(), changes }, 403);
+    await price(admin.token, { operationId: randomUUID(), changes: [changes[0], { id: foreign, previous: 12, price: 99 }] }, 404);
+    assert.equal((await call(tasks + '/products?ids=' + first, admin.token)).products[0].price, 12);
+    await price(admin.token, { operationId: randomUUID(), changes: [changes[0], { ...changes[1], previous: 9 }] }, 409);
+    const operationId = randomUUID();
+    const updated = await price(admin.token, { operationId, changes });
+    assert.deepEqual((await price(admin.token, { operationId, changes })).products, updated.products);
+    assert.deepEqual(updated.products.map((row: RowDataPacket) => row.price), [15, 21]);
+
+    const [client] = await db.execute<ResultSetHeader>('INSERT INTO clients (business_id,user_id,name) VALUES (?,?,?)', [businessA, admin.id, 'Cliente del asistente']);
+    const [sale] = await db.execute<ResultSetHeader>(
+      "INSERT INTO sales (business_id,user_id,client_id,total,estado_pago,metodo_pago) VALUES (?,?,?,100,'por_cobrar','por_pagar')",
+      [businessA, admin.id, client.insertId]);
+    const id = sale.insertId;
+    assert.equal((await call(tasks + '/sales?pending=1&search=asistente', admin.token)).sales[0].balance, 100);
+    assert.equal((await call(tasks + '/sales?id=' + id, other.token)).count, 0);
+    const confirm = async (route: string, task: string, key: string, body: unknown, status: number, token = admin.token) => {
+      const response = await fetch(base + route, { method: 'POST', headers: { 'Content-Type': 'application/json',
+        Authorization: 'Bearer ' + token, 'X-Lumis-Assistant-Task': task, 'X-Lumis-Operation-Id': key }, body: JSON.stringify(body) });
+      const result = await response.json();
+      assert.equal(response.status, status, JSON.stringify(result));
+      return result;
+    };
+    const paymentId = randomUUID(), route = '/api/sales/' + id + '/payments';
+    await confirm(route, 'add_payment', randomUUID(), { monto: 105 }, 409);
+    const paid = await confirm(route, 'add_payment', paymentId, { monto: 25 }, 201);
+    assert.deepEqual(await confirm(route, 'add_payment', paymentId, { monto: 25 }, 201), paid);
+    assert.equal(paid.saldo, 75);
+    assert.deepEqual(await call(tasks + '/receipts/' + paymentId, admin.token), { task: 'add_payment', quoteId: null, saleId: id });
+    await call(tasks + '/receipts/' + paymentId, seller.token, 'GET', undefined, 404);
+    const summary = await call(tasks + '/sales?period=mes', admin.token);
+    assert.equal(summary.sold, 100);
+    assert.equal(summary.receivable, 75);
+    const draftId = randomUUID();
+    const draft = await confirm('/api/quotes', 'draft_quote', draftId, {
+      clientId: client.insertId, solicitud_id: draftId,
+      items: [{ productId: first, description: 'Foco cálido', quantity: 2, unit: 'Unidad', unitPrice: 15 }],
+    }, 201);
+    assert.equal(draft.quote.total, 30);
+    await confirm('/api/sales/' + id + '/deliver', 'delivery', randomUUID(), {}, 200);
+
+    const categoryId = randomUUID(), receptionProduct = randomUUID(), supplierId = randomUUID(), lotId = randomUUID();
+    await db.execute('INSERT INTO recepcion_categories (business_id,id,name) VALUES (?,?,?)', [businessA, categoryId, 'Focos']);
+    await db.execute(`INSERT INTO recepcion_products
+      (business_id,id,category_id,name,subtitle,description,finishes,sizes,tones,sale_price,photo,photo_version)
+      VALUES (?,?,?,?,'','','[]','[]','[]',18,?,?)`,
+    [businessA, receptionProduct, categoryId, 'Foco de Recepción', Buffer.from([255, 216, 255, 224, 255, 217]), randomUUID()]);
+    const lot = { id: lotId, kind: 'add-lot', lot: { id: randomUUID(), productId: receptionProduct, supplierId, receivedOn: '2026-12-11', quantity: 2, unitCost: 10, unit: 'Unidad' },
+      supplier: { id: supplierId, name: 'Proveedor', phone: '', nit: '', address: '', contact: '' } };
+    await confirm(prefix + '/catalog/sync', 'receive_lot', lotId, lot, 200);
+    await confirm(prefix + '/catalog/sync', 'receive_lot', lotId, lot, 200);
+    const [audit] = await db.query<RowDataPacket[]>('SELECT task,user_id FROM assistant_business_audit WHERE business_id=? ORDER BY task', [businessA]);
+    assert.deepEqual(audit.map(row => row.task), ['add_payment', 'change_prices', 'delivery', 'draft_quote', 'receive_lot']);
+    assert.ok(audit.every(row => row.user_id === admin.id));
+    await db.execute('UPDATE users SET assistant_beta=0 WHERE id=?', [admin.id]);
+    await confirm(route, 'add_payment', paymentId, { monto: 25 }, 403);
   });
 
 });

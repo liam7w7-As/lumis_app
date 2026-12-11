@@ -11,6 +11,7 @@ import { z } from 'zod';
 import { pool } from '../db/pool';
 import { badRequest, conflict, notFound } from '../middlewares/errorHandler';
 import { AuthRequest, requireAuth, scopeToBusiness } from '../middlewares/requireAuth';
+import { assistantWriteId, auditAssistantWrite } from '../lib/assistantAudit';
 
 interface QuoteRow extends RowDataPacket {
   id: number;
@@ -207,6 +208,9 @@ quotesRouter.post('/', requireAuth, async (req: AuthRequest, res, next) => {
     const { solicitud_id: _key, ...payload } = parsed;
     const requestHash = createHash('sha256').update(JSON.stringify(payload)).digest('hex');
     await conn.beginTransaction();
+    const assistantId = await assistantWriteId(req, conn, 'draft_quote');
+    if (assistantId && parsed.items.some(item => !item.productId || round2(item.quantity) !== item.quantity || round2(item.unitPrice) !== item.unitPrice))
+      throw badRequest('Una cotización del asistente requiere productos registrados y cantidades y precios con hasta dos decimales.');
     await assertWritable(req.businessId!, req.userId!, conn, true);
     if (solicitud_id) {
       const [previous] = await conn.query<RowDataPacket[]>(
@@ -224,8 +228,8 @@ quotesRouter.post('/', requireAuth, async (req: AuthRequest, res, next) => {
 
     if (clientId !== null) {
       const [cRows] = await conn.query<RowDataPacket[]>(
-        'SELECT id FROM clients WHERE id = ?',
-        [clientId],
+        'SELECT id FROM clients WHERE id = ? AND business_id=?',
+        [clientId, req.businessId],
       );
       if (cRows.length === 0) {
         throw notFound('Cliente no encontrado');
@@ -233,8 +237,8 @@ quotesRouter.post('/', requireAuth, async (req: AuthRequest, res, next) => {
     }
     if (branchId !== null) {
       const [bRows] = await conn.query<RowDataPacket[]>(
-        'SELECT id FROM branches WHERE id = ?',
-        [branchId],
+        'SELECT id FROM branches WHERE id = ? AND business_id=?',
+        [branchId, req.businessId],
       );
       if (bRows.length === 0) {
         throw notFound('Sucursal no encontrada');
@@ -289,6 +293,8 @@ quotesRouter.post('/', requireAuth, async (req: AuthRequest, res, next) => {
     }
 
     const result = { quote: { id: ins.insertId, total } };
+    if (assistantId) await auditAssistantWrite(conn, { businessId: req.businessId!, userId: req.userId! }, assistantId,
+      'draft_quote', { quoteId: ins.insertId, clientId, items: lines.map(line => ({ productId: line.productId, quantity: line.quantity, unitPrice: line.unitPrice })), total });
     if (solicitud_id) await conn.query(
       'INSERT INTO quote_requests(business_id,user_id,request_key,request_hash,result_json) VALUES(?,?,?,?,?)',
       [req.businessId, req.userId, solicitud_id, requestHash, JSON.stringify(result)]);

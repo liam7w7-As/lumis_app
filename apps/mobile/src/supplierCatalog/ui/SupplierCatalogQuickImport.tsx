@@ -18,18 +18,20 @@ import { SupplierCatalogAiImport } from '../scan/SupplierCatalogAiImport';
 import { CatalogUpdateCancelledError } from '../updates/coordinator';
 import { openQuickImportCursor, quickImportCatalog, quickImportKey, quickImportOperations, type QuickImportCursor, type QuickImportSource } from '../import/quickImport';
 import { prepareAssistantCatalogPrices } from '../import/assistantTask';
+import { compareAssistantCatalogs } from '../../lib/assistantBusiness';
 import { catalogSearchKey } from './catalogFormModel';
 
 type Review = { items: SupplierCatalogItemInput[]; source: QuickImportSource; draftKey?: string };
 type QuickImportProps = {
-  mode: 'file' | 'scan'; assistant?: boolean; inline?: boolean; attachment?: DocumentPickerAsset; pricing?: CatalogPricingRule; exportPdf?: boolean; beforeSave?(): Promise<void>; onClose(): void; onSaved(supplierId: string, catalogId: string): void;
+  mode: 'file' | 'scan'; assistant?: boolean; inline?: boolean; attachment?: DocumentPickerAsset; pricing?: CatalogPricingRule; exportPdf?: boolean;
+  compareTo?: string | null; beforeSave?(): Promise<void>; onClose(): void; onSaved(supplierId: string, catalogId: string): void;
 };
 export function SupplierCatalogQuickImport(props: QuickImportProps) {
   const { token, user } = useAuth();
   if (!token || !user || user.role !== 'admin') return null;
   return <QuickImportSession key={[token, user.businessId, user.id, user.role].join(':')} {...props} token={token} user={user} />;
 }
-function QuickImportSession({ mode, assistant = false, inline = false, attachment, pricing, exportPdf = false, beforeSave, onClose, onSaved, token, user }: QuickImportProps & { token: string; user: User }) {
+function QuickImportSession({ mode, assistant = false, inline = false, attachment, pricing, exportPdf = false, compareTo, beforeSave, onClose, onSaved, token, user }: QuickImportProps & { token: string; user: User }) {
   const { business } = useBusiness();
   const state = useSupplierCatalog();
   const { colors } = useTheme();
@@ -44,6 +46,7 @@ function QuickImportSession({ mode, assistant = false, inline = false, attachmen
   const [attempt, setAttempt] = useState(0), [review, setReview] = useState<Review | null>(null);
   const [supplierId, setSupplierId] = useState<string | null>(null), [supplierName, setSupplierName] = useState('');
   const [name, setName] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  const [baseline, setBaseline] = useState('');
   const cursorMode = assistant ? (mode === 'file' ? 'assistant-file' : 'assistant-pdf') : mode;
   const currency = business?.moneda || 'Bs.';
   useEffect(() => {
@@ -97,6 +100,18 @@ function QuickImportSession({ mode, assistant = false, inline = false, attachmen
   };
   const catalog = cursor ? quickImportCatalog(cursor, currency) : null;
   const matches = supplierId === null && supplierName.trim() ? state.snapshot.suppliers.filter(supplier => catalogSearchKey(supplier.name).includes(catalogSearchKey(supplierName))).slice(0, 5) : [];
+  const comparison = useMemo(() => {
+    if (compareTo === undefined || !review) return null;
+    const filter = catalogSearchKey(baseline || compareTo || '');
+    const supplier = supplierId ?? state.snapshot.suppliers.find(item => catalogSearchKey(item.name) === catalogSearchKey(supplierName))?.id;
+    const catalogs = state.snapshot.catalogs.filter(item => filter
+      ? catalogSearchKey(item.name).includes(filter) : !!supplier && supplier === item.supplierId);
+    const base = filter ? catalogs.length === 1 ? catalogs[0] : null
+      : [...catalogs].sort((a, b) => (b.lastImportedAt ?? b.updatedAt).localeCompare(a.lastImportedAt ?? a.updatedAt))[0];
+    if (!base) return { candidates: catalogs.slice(0, 5), base: null, plan: null };
+    const plan = compareAssistantCatalogs(base.id, review.items, state.snapshot);
+    return { candidates: [], base, plan };
+  }, [baseline, compareTo, review, state.snapshot, supplierId, supplierName]);
   return <>
     {!catalog && <FormModal visible inline={inline} title="Abrir importación" onClose={onClose} icon="document-attach-outline">
       {error ? <><Text style={{ color: colors.error }}>{error}</Text><PrimaryButton title="Reintentar" onPress={() => setAttempt(value => value + 1)} /></>
@@ -114,6 +129,26 @@ function QuickImportSession({ mode, assistant = false, inline = false, attachmen
         <Text style={{ color: colors.primary }}>{supplier.name}</Text><Text style={[styles.caption, { color: colors.muted }]}>Usar proveedor registrado</Text></Pressable>)}</View>}
       <View style={styles.field}><Text style={{ color: colors.muted }}>Nombre del catálogo</Text><TextInput accessibilityLabel="Nombre del catálogo importado" value={name}
         onChangeText={setName} editable={!busy} maxLength={150} style={[styles.input, { color: colors.text, borderColor: colors.border }]} /></View>
+      {comparison && <>
+        <Text style={{ color: colors.muted }}>Comparar con el catálogo anterior</Text>
+        <TextInput accessibilityLabel="Catálogo anterior" value={baseline} placeholder={compareTo || 'Nombre del catálogo anterior'} placeholderTextColor={colors.muted}
+          onChangeText={setBaseline} editable={!busy} maxLength={150} style={[styles.input, { color: colors.text, borderColor: colors.border }]} />
+        {comparison.plan ? <View style={styles.field}>
+          <Text style={{ color: colors.text }}>{comparison.base?.name}</Text>
+          <Text style={[styles.caption, { color: colors.muted }]}>
+            {comparison.plan.counts.new} nuevos · {comparison.plan.counts.changed} cambiaron · {comparison.plan.counts.missing} ausentes · {comparison.plan.counts.unresolved} por vincular
+          </Text>
+          {comparison.plan.rows.flatMap(row => row.changes.filter(change => change.field === 'supplierPrice').map(change => (
+            <Text key={row.incoming.id} style={[styles.caption, { color: colors.text }]}>
+              {row.incoming.name} · {change.before ?? 'Sin costo'} → {change.after ?? 'Sin costo'}
+            </Text>
+          ))).slice(0, 12)}
+        </View> : <>
+          <Text style={[styles.caption, { color: colors.muted }]}>Indica el nombre del catálogo para ver la comparación.</Text>
+          {comparison.candidates.map(item => <Pressable key={item.id} accessibilityRole="button" style={[styles.choice, { borderColor: colors.border }]}
+            onPress={() => setBaseline(item.name)}><Text style={{ color: colors.primary }}>{item.name}</Text></Pressable>)}
+        </>}
+      </>}
       {pricedReview?.result && pricing && <Text style={[styles.caption, { color: colors.muted }]}>
         {pricing.mode === 'markup' ? 'Recargo' : 'Margen'} del {pricing.percent} % · {pricedReview.result.calculated} precios calculados.
         {pricedReview.result.missingCost ? ' Los artículos sin costo conservan su precio de venta.' : ''}
@@ -122,7 +157,8 @@ function QuickImportSession({ mode, assistant = false, inline = false, attachmen
       {!!pricedReview?.error && <Text accessibilityRole="alert" style={{ color: colors.error }}>{pricedReview.error}</Text>}
       {!!error && <Text accessibilityRole="alert" style={{ color: colors.error }}>{error}</Text>}
       <PrimaryButton title={busy ? 'Guardando…' : inline ? 'Confirmar' : exportPdf ? 'Guardar y generar PDF' : 'Guardar catálogo'}
-        disabled={busy || !state.canManage || !!pricedReview?.error || (inline && (!name.trim() || (!supplierId && !supplierName.trim())))} onPress={() => { void save(); }} />
+        disabled={busy || !state.canManage || !!pricedReview?.error || (inline && (!name.trim() || (!supplierId && !supplierName.trim()))) ||
+          (compareTo !== undefined && !comparison?.plan)} onPress={() => { void save(); }} />
       {!inline && <Pressable accessibilityRole="button" disabled={busy} onPress={cancelAssignment} style={styles.back}><Text style={{ color: colors.primary }}>Volver a la revisión</Text></Pressable>}
     </FormModal>
   </>;
