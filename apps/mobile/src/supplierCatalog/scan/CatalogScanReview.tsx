@@ -84,7 +84,7 @@ export function CatalogScanReview(props: CatalogScanReviewProps) {
       onPress={discard} style={styles.discard}><Text style={[styles.caption, { color: canDiscard ? colors.error : colors.muted }]}>Descartar borrador</Text></Pressable>}
   </>;
   return <>
-    <FormModal visible={visible} title={title} icon="scan-outline" scrollRef={scrollRef} onClose={() => { if (!applyingRef.current) { setEditing(null); onClose(); } }} footer={footer}>
+    <FormModal inline={props.inline} visible={visible && (!props.inline || !editing)} title={title} icon="scan-outline" scrollRef={scrollRef} onClose={() => { if (!applyingRef.current) { setEditing(null); onClose(); } }} footer={footer}>
       <View style={styles.internet}><Ionicons name="cloud-outline" size={17} color={colors.muted} /><Text style={[styles.caption, { color: colors.muted }]}>La lectura necesita internet.</Text></View>
       {!!quotaText && <Text style={[styles.caption, { color: colors.muted }]}>{quotaText}</Text>}
       {!ready && <ActivityIndicator accessibilityLabel="Recuperando escaneo guardado" color={colors.primary} />}
@@ -153,7 +153,7 @@ export function CatalogScanReview(props: CatalogScanReviewProps) {
         <Text style={[styles.heading, { color: colors.text, textAlign: 'center' }]}>Trae el catálogo de tu proveedor</Text>
         <Text style={[styles.body, { color: colors.muted, textAlign: 'center' }]}>Añade un PDF o fotos de sus hojas y revisa los productos antes de guardarlos.</Text></View>}
     </FormModal>
-    <FormModal visible={visible && !!editing} title={`Editar artículo ${editing?.rowNumber ?? ''}`} icon="create-outline" onClose={() => { if (!applyingRef.current) setEditing(null); }}
+    <FormModal inline={props.inline} inlineDismiss visible={visible && !!editing} title={`Editar artículo ${editing?.rowNumber ?? ''}`} icon="create-outline" onClose={() => { if (!applyingRef.current) setEditing(null); }}
       footer={<PrimaryButton title="Aplicar cambios" loading={applying} disabled={locked || applying || !editing} onPress={() => { void applyEditing(); }} />}>
       {editing && IMPORT_FIELDS.map(([field, label]) => <View key={field} style={styles.field}>
         <Text style={[styles.caption, { color: colors.muted }]}>{label}</Text>

@@ -343,6 +343,14 @@ test('el escaneo de Recepción integrada comparte cupos, reservas y sesiones con
     receptionReader = async () => sheet(created.product.name);
     await read(duplicate);
     assert.equal((await save(admin.token, { scanId: duplicate })).candidates[0].id, created.product.id);
+    const fresh = randomUUID();
+    receptionReader = async () => sheet('Otra ficha con precio');
+    await read(fresh);
+    const preview = await save(admin.token, { scanId: fresh, preview: true });
+    assert.equal(preview.state, 'review');
+    const beforeConfirm = await call('/api/products?search=' + encodeURIComponent('Otra ficha con precio'), admin.token);
+    assert.equal(beforeConfirm.products.length, 0);
+    assert.equal((await save(admin.token, { scanId: fresh }, 201)).state, 'saved');
 
     await reset(4);
     const gate = waitReader('reception');

@@ -208,6 +208,18 @@ test('Recepción integrada comparte la identidad de Lumis sin mezclar cuentas ni
     await call(prefix + '/catalog/products/' + productId + '/photo', 404, { token: adminB.token });
     const unit = { id: randomUUID(), kind: 'save-unit', name: 'Cajas' };
     const send = (body: unknown, token: string, status = 200) => call(prefix + '/catalog/sync', status, { method: 'POST', token, body });
+    const cover = Buffer.from([0xff, 0xd8, 0xff, 0xe1, 0xff, 0xd9]).toString('base64');
+    const gallery = { id: randomUUID(), kind: 'save-product',
+      product: { id: productId, name: 'Producto privado de A', categoryId, subtitle: '', description: '', finishes: [], sizes: [], tones: [], salePrice: 50 },
+      photo: cover, additionalPhotos: [photo.toString('base64')] };
+    await send(gallery, adminA.token);
+    const galleryPath = prefix + '/catalog/products/' + productId + '/photo';
+    assert.equal((await call(prefix + '/catalog', 200, { token: seller.token })).products[0].photoCount, 2);
+    assert.equal((await call(galleryPath, 200, { token: seller.token })).base64, cover);
+    assert.equal((await call(galleryPath + '?index=1', 200, { token: seller.token })).base64, photo.toString('base64'));
+    await call(galleryPath + '?index=1', 404, { token: adminB.token });
+    await send({ ...gallery, id: randomUUID(), additionalPhotos: [] }, adminA.token);
+    await call(galleryPath + '?index=1', 404, { token: seller.token });
     await send(unit, seller.token, 403);
     await send({ id: randomUUID(), kind: 'set-art', productId, done: true }, seller.token, 403);
     await send(unit, adminA.token);

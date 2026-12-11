@@ -35,8 +35,8 @@ export function createReceptionCatalogClient(transport: ModuleTransport, token: 
       const { data } = await transport<{ ok: boolean }>(base + '/catalog/sync', { token, method: 'POST', body: operation });
       if (data?.ok !== true) throw new ApiError(502, 'El servidor no confirmó el cambio. Se conserva pendiente para reintentar.', 'INVALID_RESPONSE');
     },
-    async fetchPhoto(productId: string): Promise<{ base64: string; version: string }> {
-      const { data } = await transport<{ base64: string; version: string }>(base + '/catalog/products/' + encodeURIComponent(productId) + '/photo', { token });
+    async fetchPhoto(productId: string, index = 0): Promise<{ base64: string; version: string }> {
+      const { data } = await transport<{ base64: string; version: string }>(base + '/catalog/products/' + encodeURIComponent(productId) + '/photo' + (index ? '?index=' + index : ''), { token });
       if (typeof data?.base64 !== 'string' || typeof data.version !== 'string') throw new ApiError(502, 'No se pudo leer la foto del producto.', 'INVALID_RESPONSE');
       return data;
     },

@@ -22,7 +22,7 @@ import { buildSupplierCatalogExportHtml } from './html';
 import { CATALOG_EXPORT_MAX_ITEMS, catalogExportFileName, catalogExportSearchKey, exportableCatalogItems, hasCatalogSalePrice, publicCatalogProducts } from './model';
 
 export interface SupplierCatalogExportProps {
-  automatic?: boolean; authorize?(): Promise<void>;
+  automatic?: boolean; inline?: boolean; authorize?(): Promise<void>;
   visible: boolean; catalog: SupplierCatalog | null; items: readonly SupplierCatalogItem[]; onClose(): void;
 }
 const PAGE_SIZE = 20;
@@ -33,7 +33,7 @@ export function SupplierCatalogExport(props: SupplierCatalogExportProps) {
   const { business } = useBusiness();
   const { colors } = useTheme();
   if (!props.visible || !props.catalog) return null;
-  if (!token || !user || !business || business.id !== user.businessId) return <FormModal visible title="Exportar catálogo" onClose={props.onClose} icon="document-text-outline">
+  if (!token || !user || !business || business.id !== user.businessId) return <FormModal inline={props.inline} visible title="Exportar catálogo" onClose={props.onClose} icon="document-text-outline">
     <Text style={[styles.body, { color: colors.muted }]}>Espera a que se carguen los datos de tu empresa para preparar el catálogo.</Text>
   </FormModal>;
   const identity = JSON.stringify([token, user.id, user.businessId, user.role, business.id, business.nombre, business.color_primario,
@@ -43,7 +43,7 @@ export function SupplierCatalogExport(props: SupplierCatalogExportProps) {
   return <ExportSession key={identity} {...props} catalog={props.catalog} business={business} token={token} />;
 }
 
-function ExportSession({ catalog, items, business, token, onClose, automatic = false, authorize }: SupplierCatalogExportProps & { catalog: SupplierCatalog; business: Business; token: string }) {
+function ExportSession({ catalog, items, business, token, onClose, automatic = false, inline = false, authorize }: SupplierCatalogExportProps & { catalog: SupplierCatalog; business: Business; token: string }) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const eligible = useMemo(() => exportableCatalogItems(items, catalog.id), [items, catalog.id]);
@@ -128,8 +128,9 @@ function ExportSession({ catalog, items, business, token, onClose, automatic = f
   const control = (label: string, onPress: () => void, disabled = false) => <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress}
     style={[styles.control, { borderColor: colors.border, opacity: disabled ? 0.45 : 1 }]}><Text style={[styles.controlText, { color: colors.primary }]}>{label}</Text></Pressable>;
 
+  if (inline && prepared) return <PrimaryButton title="Compartir PDF" icon="share-outline" onPress={() => { void action('share'); }} disabled={busy !== null} />;
   return <>
-    {automatic && <FormModal visible={!prepared} title="Generar catálogo PDF" icon="document-text-outline" onClose={close}>
+    {automatic && <FormModal inline={inline} visible={!prepared} title="Generar catálogo PDF" icon="document-text-outline" onClose={close}>
       {error ? <NoticeCard tone="error" title="El catálogo está guardado" message={error} action="Reintentar PDF" onPress={() => { void generate(); }} />
         : <View style={styles.controls} accessibilityRole="progressbar"><ActivityIndicator color={colors.primary} />
           <Text style={[styles.body, { color: colors.muted }]}>Preparando el PDF con la marca de {business.nombre}…</Text></View>}

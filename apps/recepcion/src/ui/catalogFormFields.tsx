@@ -1,4 +1,5 @@
 import { useReceptionHost, useReceptionStyles } from './ReceptionHost';
+import { hexToHsl, hslToHex } from '../../../mobile/src/lib/brandColors';
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { createCatalogId } from '../lib/catalogId';
@@ -152,6 +153,7 @@ const finishesPreset: Finish[] = [
   { name: 'Dorado', color: '#BD9138' }, { name: 'Oro rosa', color: '#BE7972' }, { name: 'Madera clara', color: '#C79F75' },
   { name: 'Madera gris', color: '#827A6D' }, { name: 'Madera café', color: '#775046' },
 ];
+const finishHues = ['Rojo', 'Naranja', 'Amarillo', 'Lima', 'Verde', 'Menta', 'Cian', 'Celeste', 'Azul', 'Violeta', 'Magenta', 'Rosa'];
 const tonesPreset = ['Cálida', 'Neutra', 'Fría'];
 
 function ChoiceChip({ label, color, checked, onPress, scale }: { label: string; color?: string; checked: boolean; onPress: () => void; scale: number }) {
@@ -165,12 +167,14 @@ function ChoiceChip({ label, color, checked, onPress, scale }: { label: string; 
 }
 
 function CustomTechnical({ kind, onClose, onSave, scale }: { kind: 'finish' | 'tone'; onClose: () => void; onSave: (name: string, color: string) => void; scale: number }) {
+  const { colors } = useReceptionHost();
   const styles = useReceptionStyles(baseStyles);
   const isFinish = kind === 'finish';
   const [name, setName] = useState('');
   const [color, setColor] = useState('');
   const [invalid, setInvalid] = useState(false);
   const validColor = /^#[0-9a-f]{6}$/i.test(color.trim());
+  const [hue, saturation] = hexToHsl(validColor ? color : '#5036BB');
 
   function save() {
     if (!name.trim() || (isFinish && !validColor)) { setInvalid(true); return; }
@@ -182,10 +186,25 @@ function CustomTechnical({ kind, onClose, onSave, scale }: { kind: 'finish' | 't
       <CatalogField label="Nombre" value={name} onChangeText={setName} maxLength={80} scale={scale} error={invalid && !name.trim() ? 'Escribe un nombre.' : undefined} />
       {isFinish && (
         <>
-          <Muted scale={scale}>Elige un color o escribe su código.</Muted>
+          <Muted scale={scale}>Elige un color</Muted>
           <View style={styles.chips}>{finishesPreset.map(option => (
             <ChoiceChip key={option.name} label={option.name} color={option.color} checked={option.color === color.toUpperCase()} onPress={() => setColor(option.color)} scale={scale} />
           ))}</View>
+          <View style={styles.chips}>
+            {finishHues.map((label, index) => {
+              const hex = hslToHex(index * 30, 0.82, 0.50);
+              return <Pressable key={label} accessibilityRole="button" accessibilityLabel={`Elegir color ${label}`}
+                accessibilityState={{ selected: hex.toLowerCase() === color.toLowerCase() }}
+                onPress={() => setColor(hex.toUpperCase())}
+                style={[styles.finishSwatch, { backgroundColor: hex, borderColor: hex.toLowerCase() === color.toLowerCase() ? colors.accent : colors.border }]} />;
+            })}
+          </View>
+          <View style={styles.chips}>
+            {[{ label: 'Claro', value: .78 }, { label: 'Medio', value: .50 }, { label: 'Oscuro', value: .25 }].map(tone => {
+              const hex = hslToHex(hue, saturation, tone.value).toUpperCase();
+              return <ChoiceChip key={tone.label} label={tone.label} color={hex} checked={hex === color.toUpperCase()} onPress={() => setColor(hex)} scale={scale} />;
+            })}
+          </View>
           <CatalogField label="Código de color" value={color} onChangeText={setColor} autoCapitalize="characters" placeholder="#5036BB" maxLength={7} scale={scale} error={invalid && !validColor ? 'Usa un código de seis caracteres después de #.' : undefined} />
         </>
       )}
@@ -291,6 +310,7 @@ const baseStyles = StyleSheet.create({
   checked: { backgroundColor: colors.tint, borderColor: colors.accent },
   chipLabel: { color: colors.text, flexShrink: 1, fontFamily: fonts.medium },
   swatch: { width: 19, height: 19, borderRadius: 10, borderWidth: 1, borderColor: colors.border },
+  finishSwatch: { width: 44, height: 44, borderRadius: 12, borderWidth: 2 },
   sizeRow: { gap: 9, paddingTop: 12, borderTopWidth: 1, borderTopColor: colors.border },
   sizeInputs: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
   sizeInput: { flexBasis: 94, flexGrow: 1 },

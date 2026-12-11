@@ -1,6 +1,7 @@
 import { openDatabaseAsync } from 'expo-sqlite';
 import { emptyCatalog, type CatalogStore } from './catalogSync';
 import type { CatalogOperation, CatalogSnapshot } from './catalogTypes';
+import { catalogPhotoKey } from './catalogTypes';
 
 async function createStore(): Promise<CatalogStore> {
   const db = await openDatabaseAsync('recepcion-catalog.db');
@@ -75,6 +76,15 @@ async function createStore(): Promise<CatalogStore> {
       for (const operation of acknowledged) {
         if (operation.kind === 'save-product' && operation.photo && photoVersions.get(operation.product.id) === operation.id) {
           await savePhoto(scope, operation.product.id, operation.id, operation.photo);
+          const photos = operation.additionalPhotos ?? [];
+          for (const [offset, base64] of photos.entries()) {
+            await savePhoto(scope, catalogPhotoKey(operation.product.id, offset + 1), operation.id, base64);
+          }
+          if (operation.additionalPhotos) {
+            for (let index = photos.length + 1; index <= 5; index++) {
+              await db.runAsync('DELETE FROM catalog_photos WHERE scope = ? AND product_id = ?', scope, catalogPhotoKey(operation.product.id, index));
+            }
+          }
         }
         await db.runAsync('DELETE FROM catalog_outbox WHERE scope = ? AND operation_id = ?', scope, operation.id);
       }

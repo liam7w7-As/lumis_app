@@ -5,12 +5,20 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../theme/ThemeContext';
 import { AppModal } from './AppModal';
 
-export function FormModal({ visible, title, onClose, children, icon = 'create-outline', footer, scrollRef }: {
+export function FormModal({ visible, title, onClose, children, icon = 'create-outline', footer, scrollRef, inline = false, inlineDismiss = false }: {
   visible: boolean; title: string; onClose: () => void; children: ReactNode; icon?: keyof typeof Ionicons.glyphMap;
-  footer?: ReactNode; scrollRef?: Ref<ScrollView>;
+  footer?: ReactNode; scrollRef?: Ref<ScrollView>; inline?: boolean; inlineDismiss?: boolean;
 }) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
+  if (inline) return visible ? <View style={[styles.inline, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+    <Text accessibilityRole="header" style={{ color: colors.text, fontFamily: 'Poppins-SemiBold' }}>{title}</Text>
+    {inlineDismiss && <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel="Cerrar revisión" style={styles.inlineClose}>
+      <Ionicons name="close" size={20} color={colors.muted} />
+    </Pressable>}
+    {children}
+    {footer}
+  </View> : null;
   return (
     <AppModal visible={visible} onRequestClose={onClose}>
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
@@ -39,6 +47,8 @@ export function FormModal({ visible, title, onClose, children, icon = 'create-ou
   );
 }
 const styles = StyleSheet.create({
+  inline: { borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, padding: 14, gap: 12 },
+  inlineClose: { position: 'absolute', top: 0, right: 0, width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   overlay: { flex: 1, justifyContent: 'center', paddingHorizontal: 20, backgroundColor: 'rgba(7,10,23,0.66)' },
   card: { maxHeight: '100%', width: '100%', maxWidth: 460, alignSelf: 'center', borderRadius: 28,
     borderWidth: StyleSheet.hairlineWidth, padding: 24, elevation: 12 },

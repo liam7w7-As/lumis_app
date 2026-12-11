@@ -5,7 +5,7 @@ import { pool } from '../db/pool';
 import { authenticateUser, requireAdmin, type AuthRequest } from '../middlewares/requireAuth';
 import { recepcionTextSize } from '../lib/recepcionAccounts';
 import { catalogId, catalogOperation, type CatalogOperation } from '../lib/recepcionCatalogSchema';
-import { getRecepcionCatalog, getRecepcionProductPhoto, syncRecepcionCatalog } from '../lib/recepcionCatalog';
+import { getRecepcionCatalog, getRecepcionProductPhoto, receptionPhotoIndex, syncRecepcionCatalog } from '../lib/recepcionCatalog';
 import {
   authorizeReceptionCatalog, catalogUser, listReceptionAccess, receptionModuleSession, resolveReceptionMembership, setReceptionAccess, type ReceptionMembership,
 } from '../lib/receptionModule';
@@ -60,7 +60,7 @@ receptionModuleRouter.get('/catalog', async (req: AuthRequest, res, next) => {
 receptionModuleRouter.get('/catalog/products/:id/photo', async (req: AuthRequest, res, next) => {
   try {
     const member = await membership(req), authorization = catalogAuthorization(req, member);
-    res.json(await getRecepcionProductPhoto(req.businessId!, catalogId.parse(req.params.id), authorization.check));
+    res.json(await getRecepcionProductPhoto(req.businessId!, catalogId.parse(req.params.id), authorization.check, receptionPhotoIndex(req.query.index)));
   } catch (error) { next(error); }
 });
 receptionModuleRouter.post('/catalog/sync', async (req: AuthRequest, res, next) => {

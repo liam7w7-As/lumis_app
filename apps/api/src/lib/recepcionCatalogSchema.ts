@@ -92,6 +92,7 @@ export const catalogOperation = z.discriminatedUnion('kind', [
     product,
     createdOn: calendarDate('La fecha de registro del producto no es válida.').optional(),
     photo: photo.optional(),
+    additionalPhotos: z.array(photo).max(5).optional(),
     firstLot: lot.optional(),
     category: category.optional(),
     supplier: supplier.optional(),
@@ -107,6 +108,9 @@ export const catalogOperation = z.discriminatedUnion('kind', [
     context.addIssue({ code: 'custom', path: ['supplier', 'id'], message: 'El proveedor no corresponde al lote.' });
   }
   if (operation.kind === 'save-product') {
+    if (operation.additionalPhotos && !operation.photo) {
+      context.addIssue({ code: 'custom', path: ['photo'], message: 'Elige una portada para las fotos del producto.' });
+    }
     if (operation.createdOn && !operation.firstLot) {
       context.addIssue({ code: 'custom', path: ['createdOn'], message: 'La fecha de registro del producto se fija al crear su primer lote.' });
     }

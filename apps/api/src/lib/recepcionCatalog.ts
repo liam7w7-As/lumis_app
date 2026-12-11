@@ -16,6 +16,7 @@ interface ProductRow extends RowDataPacket, Omit<CatalogProduct, 'finishes' | 's
   salePrice?: string;
   createdOn?: string | null;
   photoVersion: string;
+  photoCount: number;
   artDone: number;
 }
 
@@ -47,6 +48,7 @@ function decodeProduct(row: ProductRow) {
     tones: decodeJson(row.tones),
     artDone: Boolean(row.artDone),
     photoVersion: row.photoVersion,
+    ...(Number(row.photoCount) > 1 ? { photoCount: Number(row.photoCount) } : {}),
     ...(row.salePrice === undefined ? {} : { salePrice: Number(row.salePrice) }),
     ...(row.createdOn ? { createdOn: row.createdOn } : {}),
   };
@@ -95,7 +97,7 @@ export function getRecepcionCatalog(user: RecepcionUser, authorize?: ReceptionCa
     const adminFields = role === 'admin' ? ", sale_price AS salePrice, DATE_FORMAT(created_on, '%Y-%m-%d') AS createdOn" : '';
     const [products] = await connection.execute<ProductRow[]>(`
       SELECT id, name, subtitle, description, category_id AS categoryId, unit, measurements, finishes, sizes, tones,
-        art_done AS artDone, photo_version AS photoVersion${adminFields}
+        art_done AS artDone, photo_version AS photoVersion, 1 + COALESCE(JSON_LENGTH(additional_photos), 0) AS photoCount${adminFields}
       FROM recepcion_products WHERE business_id = ? ORDER BY name, id
     `, [businessId]);
     if (role !== 'admin') {
@@ -112,14 +114,24 @@ export function getRecepcionCatalog(user: RecepcionUser, authorize?: ReceptionCa
   }, true);
 }
 
-export async function getRecepcionProductPhoto(businessId: number, id: string, authorize?: ReceptionCatalogAuthorization) {
+export function receptionPhotoIndex(raw: unknown) {
+  if (raw === undefined) return 0;
+  if (typeof raw !== 'string' || !/^[0-5]$/.test(raw)) throw badRequest('La posición de la foto no es válida.');
+  return Number(raw);
+}
+
+export async function getRecepcionProductPhoto(businessId: number, id: string, authorize?: ReceptionCatalogAuthorization, index = 0) {
   return inTransaction(async connection => {
     if (authorize) await authorize(connection);
-    const [rows] = await connection.execute<PhotoRow[]>(
-      'SELECT photo, photo_version AS version FROM recepcion_products WHERE business_id = ? AND id = ?', [businessId, id]);
+    const [rows] = await connection.execute<(PhotoRow & { extra?: string | null })[]>(
+      index === 0
+        ? 'SELECT photo, photo_version AS version FROM recepcion_products WHERE business_id = ? AND id = ?'
+        : 'SELECT JSON_UNQUOTE(JSON_EXTRACT(additional_photos, ?)) AS extra, photo_version AS version FROM recepcion_products WHERE business_id = ? AND id = ?',
+      index === 0 ? [businessId, id] : ['$[' + (index - 1) + ']', businessId, id]);
     const row = rows[0];
-    if (!row) throw notFound('La foto del producto no está disponible.');
-    return { base64: row.photo.toString('base64'), version: row.version };
+    const base64 = index === 0 ? row?.photo?.toString('base64') : row?.extra;
+    if (!base64) throw notFound('La foto del producto no está disponible.');
+    return { base64, version: row.version };
   }, true);
 }
 
@@ -224,7 +236,7 @@ async function lockProduct(connection: PoolConnection, businessId: number, id: s
 async function saveProduct(
   connection: PoolConnection, businessId: number, operation: Extract<CatalogOperation, { kind: 'save-product' }>,
 ) {
-  const { product, category, supplier, firstLot, photo, createdOn } = operation;
+  const { product, category, supplier, firstLot, photo, additionalPhotos, createdOn } = operation;
   const exists = await lockProduct(connection, businessId, product.id);
   if (exists && firstLot) throw conflict('El producto ya tiene un lote inicial.');
   if (!exists && (!firstLot || !photo)) throw badRequest('Para registrar el producto agrega una foto y su primer lote.');
@@ -240,19 +252,20 @@ async function saveProduct(
   const data = [product.categoryId, product.name, product.subtitle, product.description, JSON.stringify(product.finishes),
     JSON.stringify(product.sizes), JSON.stringify(product.tones), product.salePrice, unit, JSON.stringify(measurements)];
   const imageData = photo ? Buffer.from(photo, 'base64') : null;
+  const gallery = additionalPhotos ? JSON.stringify(additionalPhotos) : null;
   if (exists) {
     await connection.execute(`
       UPDATE recepcion_products SET category_id = ?, name = ?, subtitle = ?, description = ?,
         finishes = ?, sizes = ?, tones = ?, sale_price = ?, unit = ?, measurements = ?,
-        photo = COALESCE(?, photo), photo_version = COALESCE(?, photo_version)
+        photo = COALESCE(?, photo), photo_version = COALESCE(?, photo_version), additional_photos = COALESCE(?, additional_photos)
       WHERE business_id = ? AND id = ?
-    `, [...data, imageData, photo ? operation.id : null, businessId, product.id]);
+    `, [...data, imageData, photo ? operation.id : null, gallery, businessId, product.id]);
   } else {
     await connection.execute(`
       INSERT INTO recepcion_products (business_id, id, category_id, name, subtitle, description,
-        finishes, sizes, tones, sale_price, unit, measurements, photo, photo_version, created_on)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `, [businessId, product.id, ...data, imageData, operation.id, createdOn ?? firstLot!.receivedOn]);
+        finishes, sizes, tones, sale_price, unit, measurements, photo, photo_version, additional_photos, created_on)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `, [businessId, product.id, ...data, imageData, operation.id, gallery, createdOn ?? firstLot!.receivedOn]);
     await addLot(connection, businessId, firstLot!, supplier);
   }
 }

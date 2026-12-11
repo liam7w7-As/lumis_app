@@ -1,19 +1,27 @@
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
-import { launchCameraAsync, launchImageLibraryAsync, requestCameraPermissionsAsync } from 'expo-image-picker';
+import { launchCameraAsync, launchImageLibraryAsync, requestCameraPermissionsAsync, type ImagePickerAsset } from 'expo-image-picker';
 import { CATALOG_LIMITS } from './catalogTypes';
 
 export async function pickCatalogPhoto(source: 'camera' | 'library'): Promise<string | null> {
+  return (await pickCatalogPhotos(source, 1))[0] ?? null;
+}
+
+export async function pickCatalogPhotos(source: 'camera' | 'library', limit: number): Promise<string[]> {
+  if (limit < 1) return [];
   if (source === 'camera') {
     const permission = await requestCameraPermissionsAsync();
     if (!permission.granted) throw new Error('Permite el acceso a la cámara o elige una foto de la galería.');
   }
 
-  const pick = source === 'camera' ? launchCameraAsync : launchImageLibraryAsync;
-  const result = await pick({ mediaTypes: ['images'] });
-  if (result.canceled) return null;
-  const photo = result.assets[0];
-  if (!photo) throw new Error('No se encontró la foto elegida.');
+  const result = source === 'camera' ? await launchCameraAsync({ mediaTypes: ['images'] })
+    : await launchImageLibraryAsync({ mediaTypes: ['images'], allowsMultipleSelection: limit > 1, selectionLimit: limit });
+  if (result.canceled) return [];
+  const photos: string[] = [];
+  for (const photo of result.assets.slice(0, limit)) photos.push(await compressPhoto(photo));
+  return photos;
+}
 
+async function compressPhoto(photo: ImagePickerAsset): Promise<string> {
   const context = ImageManipulator.manipulate(photo.uri);
   const longestSide = 1200;
   if (Math.max(photo.width, photo.height) > longestSide) {

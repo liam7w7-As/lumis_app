@@ -206,6 +206,8 @@ export function CatalogDetailScreen({ user, product, category, lots, suppliers, 
   const styles = useReceptionStyles(baseStyles);
   const scale = factorFor(user.textSize);
   const admin = user.role === 'admin' && host.allows('viewCosts');
+  const [selectedPhoto, setSelectedPhoto] = useState(0);
+  const photoCount = product.photoCount ?? 1;
   const receivedLots = admin ? lots.filter(lot => lot.productId === product.id).sort((left, right) => right.receivedOn.localeCompare(left.receivedOn)) : [];
   const ppp = admin ? calculateProductPpp(product, receivedLots) : null;
   const quantities = receivedLots.reduce((total, lot) => total + lot.quantity, 0);
@@ -216,7 +218,16 @@ export function CatalogDetailScreen({ user, product, category, lots, suppliers, 
       <Title title={product.name} description={category?.name} scale={scale} onBack={onBack}
         readText={buildCatalogTechnicalSheet(product, category?.name)} />
       {statusNotice && <Notice tone="warning" message={statusNotice} scale={scale} />}
-      <ProductPhotoBox variant="detail">{renderPhoto(product, 'detail')}</ProductPhotoBox>
+      <ProductPhotoBox variant="detail">{renderPhoto(product, 'detail', Math.min(selectedPhoto, photoCount - 1))}</ProductPhotoBox>
+      {photoCount > 1 && <View style={styles.photoStrip}>
+        {Array.from({ length: photoCount }, (_, index) => <Pressable key={index} accessibilityRole="button"
+          accessibilityLabel={index ? `Ver foto ${index + 1}` : 'Ver portada'}
+          accessibilityState={{ selected: index === selectedPhoto }}
+          onPress={() => setSelectedPhoto(index)}
+          style={[styles.photoChoice, { borderColor: index === selectedPhoto ? host.colors.accent : host.colors.border }]}>
+          {renderPhoto(product, 'thumbnail', index)}
+        </Pressable>)}
+      </View>}
       {admin && (
         <>
           <View style={styles.pppCard}>
@@ -286,4 +297,6 @@ const baseStyles = StyleSheet.create({
   pppValue: { color: colors.surface, fontFamily: fonts.bold },
   lot: { gap: 5, paddingTop: 14, borderTopWidth: 1, borderTopColor: colors.border },
   lotAmount: { color: colors.text, fontFamily: fonts.medium },
+  photoStrip: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  photoChoice: { width: 60, height: 60, borderRadius: 12, borderWidth: 2, overflow: 'hidden' },
 });

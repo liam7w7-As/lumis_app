@@ -32,6 +32,7 @@ export interface CatalogProductInput {
 export interface CatalogProduct extends Omit<CatalogProductInput, 'salePrice'> {
   artDone: boolean;
   photoVersion: string;
+  photoCount?: number;
   salePrice?: number;
   createdOn?: string;
 }
@@ -61,6 +62,7 @@ export interface CatalogSaveProductOperation {
   product: CatalogProductInput;
   createdOn?: string;
   photo?: string;
+  additionalPhotos?: string[];
   firstLot?: CatalogLot;
   category?: CatalogCategory;
   supplier?: CatalogSupplier;
@@ -86,11 +88,14 @@ export type CatalogOperation = CatalogSaveProductOperation | CatalogAddLotOperat
 
 export const CATALOG_LIMITS = {
   photoBytes: 500000,
+  photos: 6,
   quantity: 999999999.999,
   money: 9999999999.99,
   technicalValue: 999999.999,
   technicalRows: 30,
 };
+
+export const catalogPhotoKey = (productId: string, index: number) => index ? productId + ':' + index : productId;
 
 export function calculatePpp(lots: readonly CatalogLot[]): number | null {
   const units = new Set(lots.map(lot => (lot.unit ?? 'Unidad').trim().normalize('NFC').toLocaleLowerCase('es')));

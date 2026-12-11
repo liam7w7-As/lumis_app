@@ -44,6 +44,7 @@ export function createApp(options: { quoteImageReader?: QuoteImageReader; recept
   app.use('/api/quotes/scan', express.json({ limit: '12mb' }));
   app.use('/api/catalog', express.json({ limit: '6mb' }));
   app.use('/api/assistant/catalog-scan', express.json({ limit: '3mb' }));
+  app.use(['/api/modules/recepcion/catalog/sync', '/api/recepcion/catalog/sync'], express.json({ limit: '5mb' }));
   app.use(express.json({ limit: '1mb' }));
   app.use('/api', requestShapeLimits);
   app.use('/api', offlineSync);

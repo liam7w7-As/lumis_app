@@ -7,6 +7,7 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { createCatalogSync, emptyCatalog, type CatalogStore } from '../../apps/recepcion/src/lib/catalogSync';
+import { catalogPhotoKey } from '../../apps/recepcion/src/lib/catalogTypes';
 import { isReceptionSheet, type ReceptionSheet } from '../../apps/recepcion/src/lib/catalogSheet';
 import type { CatalogOperation, CatalogSnapshot } from '../../apps/recepcion/src/lib/catalogTypes';
 import type { ModuleTransport } from '../../apps/mobile/src/receptionModule/client';
@@ -73,7 +74,7 @@ async function sqliteFixture(t: { after(callback: () => void): void }) {
     };
     const source = readFileSync(new URL('../../apps/recepcion/src/lib/catalogStore.ts', import.meta.url), 'utf8');
     const exports: any = {};
-    const modules: Record<string, unknown> = { 'expo-sqlite': { openDatabaseAsync: async () => native }, './catalogSync': { emptyCatalog } };
+    const modules: Record<string, unknown> = { 'expo-sqlite': { openDatabaseAsync: async () => native }, './catalogSync': { emptyCatalog }, './catalogTypes': { catalogPhotoKey } };
     runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText,
       { exports, Error, require(name: string) { assert.ok(name in modules, name); return modules[name]; } });
     return exports.openCatalogStore();
@@ -200,6 +201,37 @@ test('una restricción tras confirmar parte del lote conserva solo las operacion
   assert.equal(sends, 2); assert.equal(engine.snapshot().ready, true); assert.equal(engine.snapshot().pendingCount, 1);
   assert.deepEqual(clean((await store.load(scope)).operations), [second]);
   await engine.refresh(); assert.equal(sends, 2);
+  engine.stop();
+});
+
+test('la portada y la galería quedan disponibles offline antes y después de sincronizar', async t => {
+  const fixture = await sqliteFixture(t);
+  let store = await fixture.open();
+  await store.commit(scope, original, 1, []);
+  const outgoing: CatalogOperation = {
+    id: 'gallery-version', kind: 'save-product',
+    product: { ...product, salePrice: 95 }, photo: 'cover-jpeg', additionalPhotos: ['extra-jpeg'],
+  };
+  const remote = { ...original, products: [{ ...product, photoVersion: outgoing.id, photoCount: 2 }] };
+  const adapter = () => ({
+    scope, store, apply: async () => {}, fetchCatalog: async () => remote,
+    fetchPhoto: async () => { assert.fail('Las fotos deben recuperarse desde SQLite.'); },
+  });
+  let engine = createCatalogSync(adapter());
+  await engine.enqueue(outgoing);
+  assert.equal(engine.snapshot().catalog.products[0].photoCount, 2);
+  assert.equal(await engine.loadPhoto(product.id, outgoing.id), 'cover-jpeg');
+  assert.equal(await engine.loadPhoto(product.id, outgoing.id, 1), 'extra-jpeg');
+  engine.setOnline(true);
+  await engine.refresh();
+  assert.equal(engine.snapshot().pendingCount, 0);
+  engine.stop();
+  fixture.close();
+  store = await fixture.open();
+  engine = createCatalogSync(adapter());
+  assert.equal(await engine.loadPhoto(product.id, outgoing.id), 'cover-jpeg');
+  assert.equal(await engine.loadPhoto(product.id, outgoing.id, 1), 'extra-jpeg');
+  assert.equal(await engine.loadPhoto(product.id, outgoing.id, 2), null);
   engine.stop();
 });
 

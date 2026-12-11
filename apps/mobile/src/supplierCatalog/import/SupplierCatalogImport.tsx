@@ -23,6 +23,7 @@ export interface SupplierCatalogImportProps {
   disabled?: boolean;
   suspended?: boolean;
   assistant?: boolean;
+  inline?: boolean;
   attachment?: DocumentPicker.DocumentPickerAsset;
   existingItems?: readonly SupplierCatalogItem[];
 }
@@ -41,7 +42,7 @@ export function SupplierCatalogImport(props: SupplierCatalogImportProps) {
   return <ImportWizard key={props.catalog.id} {...props} catalog={props.catalog} />;
 }
 
-function ImportWizard({ visible, catalog, onClose, onImport, disabled = false, suspended = false, assistant = false, attachment }: SupplierCatalogImportProps & { catalog: SupplierCatalog }) {
+function ImportWizard({ visible, catalog, onClose, onImport, disabled = false, suspended = false, assistant = false, inline = false, attachment }: SupplierCatalogImportProps & { catalog: SupplierCatalog }) {
   const { colors } = useTheme();
   const [workbook, setWorkbook] = useState<ImportWorkbook | null>(null);
   const [filename, setFilename] = useState('');
@@ -120,8 +121,20 @@ function ImportWizard({ visible, catalog, onClose, onImport, disabled = false, s
       disposeCopy(); resource.current.file = pickedCopy; pickedCopy = null;
       fileBytes.current = bytes; rowIds.current.clear();
       setWorkbook(parsed); setFilename(asset.name); setDecimal('auto'); applySheet(parsed.sheets[0], 0);
+      if (inline && parsed.sheets.length === 1) {
+        const sheet = parsed.sheets[0], header = suggestHeader(sheet), fields = suggestMapping(sheet.rows[header] ?? []);
+        if (fields.name !== undefined) {
+          const rows = buildDraftRows(sheet, header, fields, () => Crypto.randomUUID());
+          setDrafts(rows.length ? rows : null);
+          const review = validateImportRows(rows, catalog.id, 'auto', [], { preserveEmptyUnit: true });
+          if (review.items.length && !review.issues.length) {
+            await onImport(review.items, { type: parsed.type, name: asset.name });
+            if (active()) { inFlight.current = false; onClose(); }
+          }
+        }
+      }
     } catch (cause) {
-      if (active()) setError(cause instanceof Error ? cause.message : 'No se pudo abrir el archivo. Vuelve a intentarlo.');
+      if (active() && !isCatalogUpdateCancelled(cause)) setError(cause instanceof Error ? cause.message : 'No se pudo abrir el archivo. Vuelve a intentarlo.');
     } finally {
       if (pickedCopy?.uri.startsWith(Paths.cache.uri)) { try { pickedCopy.delete(); } catch { /* Already removed by the OS. */ } }
       if (active()) { inFlight.current = false; setBusy(false); }
@@ -187,7 +200,7 @@ function ImportWizard({ visible, catalog, onClose, onImport, disabled = false, s
       : Array.from({ length: columnCount }, (_, index) => ({ label: columnLabel(index), index }));
 
   return <>
-    <FormModal visible={visible && !suspended && !!catalog && !choice && !editing} title={drafts ? 'Revisar importación' : assistant ? 'Importar Excel del proveedor' : 'Importar catálogo'} onClose={close} icon="document-text-outline" scrollRef={scrollRef}
+    <FormModal inline={inline} visible={visible && !suspended && !!catalog && !choice && !editing} title={drafts ? 'Revisar importación' : assistant ? 'Importar Excel del proveedor' : 'Importar catálogo'} onClose={close} icon="document-text-outline" scrollRef={scrollRef}
       footer={drafts ? <>
         <PrimaryButton title={assistant ? 'Elegir proveedor' : `Importar ${included} ${included === 1 ? 'artículo' : 'artículos'}`} onPress={importRows}
           loading={busy} disabled={disabled || !included || review.issues.length > 0} icon="download-outline" />
@@ -271,7 +284,7 @@ function ImportWizard({ visible, catalog, onClose, onImport, disabled = false, s
         </View>
       </>}
     </FormModal>
-    <FormModal visible={visible && !!choice} title={choice?.kind === 'sheet' ? 'Elegir hoja' : choice?.kind === 'header' ? 'Fila de encabezados' : 'Elegir columna'} onClose={() => setChoice(null)} icon="list-outline">
+    <FormModal inline={inline} inlineDismiss visible={visible && !!choice} title={choice?.kind === 'sheet' ? 'Elegir hoja' : choice?.kind === 'header' ? 'Fila de encabezados' : 'Elegir columna'} onClose={() => setChoice(null)} icon="list-outline">
       {choice?.kind === 'field' && choice.field !== 'name' && action('No importar esta columna', () => { const field = choice.field; setMapping(current => { const next = { ...current }; delete next[field]; return next; }); setChoice(null); })}
       {chooserOptions.map(option => <View key={option.index}>{action(option.label, () => {
         if (choice?.kind === 'sheet' && workbook) applySheet(workbook.sheets[option.index], option.index);
@@ -279,7 +292,7 @@ function ImportWizard({ visible, catalog, onClose, onImport, disabled = false, s
         else if (choice?.kind === 'field') { const field = choice.field; setMapping(current => ({ ...current, [field]: option.index })); setChoice(null); }
       })}</View>)}
     </FormModal>
-    <FormModal visible={visible && !!editing} title={`Editar fila ${editing?.rowNumber ?? ''}`} onClose={() => setEditing(null)} icon="create-outline"
+    <FormModal inline={inline} inlineDismiss visible={visible && !!editing} title={`Editar fila ${editing?.rowNumber ?? ''}`} onClose={() => setEditing(null)} icon="create-outline"
       footer={<PrimaryButton title="Aplicar cambios" onPress={() => { if (!editing) return; setDrafts(rows => rows?.map(row => row.id === editing.id ? editing : row) ?? null); setEditing(null); }} disabled={disabled || busy} />}>
       {editing && IMPORT_FIELDS.map(([field, label]) => <View key={field} style={styles.field}>
         <Text style={[styles.label, { color: colors.muted }]}>{label}</Text>

@@ -26,7 +26,7 @@ interface CatalogContextValue extends CatalogSyncSnapshot {
   refresh(): Promise<void>;
   enqueue(operation: CatalogOperation): Promise<void>;
   addUnit(name: string): Promise<void>;
-  loadPhoto(productId: string, version: string): Promise<string | null>;
+  loadPhoto(productId: string, version: string, index?: number): Promise<string | null>;
 }
 
 const CatalogContext = createContext<CatalogContextValue | null>(null);
@@ -114,8 +114,8 @@ function ScopedCatalogController({ token, scope, role, runtime, changed }: {
       ? { ...operation, createdOn: localCatalogDay() } : operation;
     await engine.current.enqueue(queued);
   }, [role]);
-  const loadPhoto = useCallback((productId: string, version: string) => (
-    engine.current?.loadPhoto(productId, version) ?? Promise.resolve(null)
+  const loadPhoto = useCallback((productId: string, version: string, index?: number) => (
+    engine.current?.loadPhoto(productId, version, index) ?? Promise.resolve(null)
   ), []);
   const addUnit = useCallback(async (name: string) => {
     if (!validCatalogUnit(name)) throw new Error('Escribe una unidad de hasta 20 caracteres, sin saltos de línea.');

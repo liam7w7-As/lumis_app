@@ -8,7 +8,7 @@ import { colors } from './ReceptionScreens';
 import { fonts } from './designTokens';
 import { Icon } from './LumisPresentation';
 
-function CatalogPhoto({ product, variant }: { product: CatalogProduct; variant: 'thumbnail' | 'detail' }) {
+function CatalogPhoto({ product, variant, index }: { product: CatalogProduct; variant: 'thumbnail' | 'detail'; index: number }) {
   const { colors } = useReceptionHost();
   const styles = useReceptionStyles(baseStyles);
   const { loadPhoto, lastSyncAt } = useReceptionCatalog();
@@ -19,11 +19,11 @@ function CatalogPhoto({ product, variant }: { product: CatalogProduct; variant: 
 
   useEffect(() => {
     let active = true;
-    void loadPhoto(product.id, product.photoVersion).then(base64 => {
+    void loadPhoto(product.id, product.photoVersion, index).then(base64 => {
       if (active && base64) setUri(`data:image/jpeg;base64,${base64}`);
     }).catch(() => {});
     return () => { active = false; };
-  }, [loadPhoto, online, product.id, product.photoVersion, retry]);
+  }, [loadPhoto, online, product.id, product.photoVersion, index, retry]);
 
   if (uri && !invalid) return <Image source={{ uri }} style={styles.photo} resizeMode="contain"
     accessible={variant === 'detail'} accessibilityLabel={`Foto de ${product.name}`}
@@ -37,8 +37,8 @@ function CatalogPhoto({ product, variant }: { product: CatalogProduct; variant: 
   </View>;
 }
 
-export function renderCatalogPhoto(product: CatalogProduct, variant: 'thumbnail' | 'detail') {
-  return <CatalogPhoto key={`${product.id}:${product.photoVersion}`} product={product} variant={variant} />;
+export function renderCatalogPhoto(product: CatalogProduct, variant: 'thumbnail' | 'detail', index = 0) {
+  return <CatalogPhoto key={`${product.id}:${product.photoVersion}:${index}`} product={product} variant={variant} index={index} />;
 }
 
 const baseStyles = StyleSheet.create({

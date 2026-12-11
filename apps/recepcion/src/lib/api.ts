@@ -99,8 +99,8 @@ export function receptionCatalogApi(token: string, role: ReceptionUser['role']) 
       });
       if (data?.ok !== true) throw new ReceptionApiError(502, 'Lumis no confirmó los cambios del catálogo.');
     },
-    async fetchPhoto(productId: string): Promise<{ base64: string; version: string }> {
-      const data = await request(`/catalog/products/${encodeURIComponent(productId)}/photo`, { token });
+    async fetchPhoto(productId: string, index = 0): Promise<{ base64: string; version: string }> {
+      const data = await request(`/catalog/products/${encodeURIComponent(productId)}/photo` + (index ? '?index=' + index : ''), { token });
       if (typeof data?.base64 !== 'string' || typeof data?.version !== 'string') {
         throw new ReceptionApiError(502, 'Lumis no devolvió una foto válida.');
       }

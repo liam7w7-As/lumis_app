@@ -6,7 +6,8 @@ import * as DocumentPicker from 'expo-document-picker';
 import { pickCatalogPhoto } from '../../../recepcion/src/lib/catalogPhoto';
 import { assistantFirstName, type AssistantChatReply } from '../../../api/src/contracts/assistantChat';
 import { useTheme } from '../theme/ThemeContext';
-import { ApiError, requestOnline } from '../lib/api';
+import { ApiError, requestOnline, type Product } from '../lib/api';
+import { rememberAssistantProduct } from '../offline/runtime';
 import {
   ASSISTANT_CONTEXT_LIMIT, loadAssistantHistory, saveAssistantHistory, updateAssistantThread,
   type AssistantHistory, type ConversationTurn,
@@ -21,6 +22,8 @@ export type AssistantAttachment = { kind: 'photo'; photo: AssistantPhoto }
 
 const attachmentLabel = (attachment: AssistantAttachment) => attachment.kind === 'photo' ? 'Foto del producto' : attachment.asset.name;
 const photoUri = (attachment: Extract<AssistantAttachment, { kind: 'photo' }>) => 'data:image/jpeg;base64,' + attachment.photo.base64;
+type ProductReview = { state: 'review'; name: string | null; price: number | null; candidates: { id: number; name: string; price: number }[] };
+type ProductResult = ProductReview | { state: 'saved'; product: Product };
 
 export function AssistantConversation({ visible, token, historyScope, accountName, onClose, onRevoke, onThreadChange, onAction, children }: {
   visible: boolean; token: string; historyScope: string; accountName?: string; onClose(): void; onRevoke(): void; onThreadChange(): void;
@@ -35,6 +38,10 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
   const [saveFailed, setSaveFailed] = useState(false);
   const [draft, setDraft] = useState('');
   const [reply, setReply] = useState<AssistantChatReply | null>(null);
+  const [productReview, setProductReview] = useState<ProductReview | null>(null);
+  const [productName, setProductName] = useState('');
+  const [productPrice, setProductPrice] = useState('');
+  const [existingProduct, setExistingProduct] = useState<number | null>(null);
   const [attachment, setAttachment] = useState<AssistantAttachment | null>(null);
   const [sentAttachment, setSentAttachment] = useState<{ turn: ConversationTurn; value: AssistantAttachment; used: boolean } | null>(null);
   const [showPicker, setShowPicker] = useState(false);
@@ -66,6 +73,7 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
     Keyboard.dismiss();
     setDraft('');
     setReply(null);
+    setProductReview(null);
     setAttachment(null);
     setSentAttachment(null);
     setShowPicker(false);
@@ -115,6 +123,60 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
   const contextAttachment = attachment ?? (sentAttachment?.used ? null : sentAttachment?.value);
   const canSend = !!history && (!!draft.trim() || !!attachment);
   const firstName = assistantFirstName(accountName);
+  const showProductReview = (data: ProductReview) => {
+    setProductReview(data);
+    const match = data.candidates[0];
+    setExistingProduct(match?.id ?? null);
+    setProductName(data.name ?? '');
+    setProductPrice(data.price === null ? '' : String(data.price));
+  };
+  const finishProduct = (thread: AssistantHistory, id: string, messages: ConversationTurn[], message: string) => {
+    persist(updateAssistantThread(thread, id, [...messages, { role: 'assistant', text: message }]));
+    setProductReview(null);
+    setReply(null);
+    setSentAttachment(current => current ? { ...current, used: true } : null);
+  };
+  const prepareProduct = async (photo: AssistantPhoto, signal: AbortSignal, thread: AssistantHistory, id: string, messages: ConversationTurn[]) => {
+    setBusy('Leyendo ficha técnica…');
+    await requestOnline('/api/assistant/product-sheet', { method: 'POST', token, body: photo, signal, timeoutMs: 75000 });
+    if (signal.aborted) return;
+    const { data } = await requestOnline<ProductResult>('/api/assistant/products', {
+      method: 'POST', token, signal, body: { scanId: photo.scanId, preview: true },
+    });
+    if (signal.aborted) return;
+    if (data.state === 'review') showProductReview(data);
+    else {
+      finishProduct(thread, id, messages, 'Producto registrado: ' + data.product.name);
+      void rememberAssistantProduct(token, data.product).catch(() => {});
+    }
+  };
+  const confirmProduct = () => {
+    if (!history || !activeThread || !productReview || contextAttachment?.kind !== 'photo') return;
+    const matched = productReview.candidates.find(candidate => candidate.id === existingProduct);
+    if (matched) {
+      finishProduct(history, activeThread.id, turns, 'Ya está en Productos: ' + matched.name + '.');
+      return;
+    }
+    const amount = productPrice.trim().replace(',', '.');
+    if (!productName.trim() || !/^\d{1,10}(?:\.\d{1,2})?$/.test(amount)) {
+      setError('Completa el nombre y el precio de venta.');
+      return;
+    }
+    Keyboard.dismiss();
+    void run('Registrando producto…', async signal => {
+      const { data } = await requestOnline<ProductResult>('/api/assistant/products', {
+        method: 'POST', token, signal,
+        body: { scanId: contextAttachment.photo.scanId, name: productName.trim(), price: Number(amount),
+          createSeparate: !!productReview.candidates.length && existingProduct === null && productName.trim() === productReview.name },
+      });
+      if (signal.aborted) return;
+      if (data.state === 'review') showProductReview(data);
+      else {
+        finishProduct(history, activeThread.id, turns, 'Producto registrado: ' + data.product.name);
+        void rememberAssistantProduct(token, data.product).catch(() => {});
+      }
+    });
+  };
   const send = () => {
     const text = draft.trim();
     if (!history || !canSend || operation.current) return;
@@ -126,6 +188,7 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
       };
       const messages = [...turns, turn];
       setReply(null);
+      setProductReview(null);
       const result = await requestOnline<AssistantChatReply>('/api/assistant/chat', {
         method: 'POST', token, signal, timeoutMs: contextAttachment?.kind === 'photo' ? 42000 : 26000,
         body: {
@@ -135,11 +198,20 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
         },
       });
       if (signal.aborted) return;
-      persist(updateAssistantThread(history, activeThread?.id ?? createSupplierCatalogId(),
-        [...messages, { role: 'assistant', text: result.data.text }]));
+      const id = activeThread?.id ?? createSupplierCatalogId();
+      const transcript = [...messages, { role: 'assistant' as const, text: result.data.text }];
+      const nextHistory = updateAssistantThread(history, id, transcript);
+      persist(nextHistory);
       setReply(result.data);
       if (attachment) { setSentAttachment({ turn, value: attachment, used: false }); setAttachment(null); }
       setDraft('');
+      if (result.data.action === 'product' && contextAttachment?.kind === 'photo') {
+        await prepareProduct(contextAttachment.photo, signal, nextHistory, id, transcript);
+      }
+      if (result.data.action === 'catalog' && contextAttachment && contextAttachment.kind !== 'photo' && onAction(result.data, contextAttachment)) {
+        setReply(null);
+        setSentAttachment(current => current ? { ...current, used: true } : null);
+      }
     });
   };
 
@@ -169,7 +241,8 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
           <Text numberOfLines={2} style={[styles.historyTitle, { color: colors.text }]}>{thread.title}</Text>
           <Ionicons name="chevron-forward" size={18} color={colors.muted} />
         </Pressable>) : <Text style={{ color: colors.muted }}>Todavía no hay chats guardados.</Text>}
-      </ScrollView> : <>
+      </ScrollView> : null}
+      <View style={showHistory ? styles.hidden : styles.thread}>
       <ScrollView ref={scroll} style={styles.thread} contentContainerStyle={styles.messages}
         keyboardShouldPersistTaps="handled" onContentSizeChange={() => scroll.current?.scrollToEnd({ animated: false })}>
         {!history && (loadFailed ? <PrimaryButton title="Reintentar cargar el historial" onPress={() => setLoadFailed(false)} />
@@ -184,17 +257,37 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
           {turn.attachmentLabel && <Text style={[styles.label, { color: colors.onPrimary }]}>{turn.attachmentLabel}</Text>}
           <Text style={[styles.message, { color: turn.role === 'user' ? colors.onPrimary : colors.text }]}>{turn.text}</Text>
         </View>)}
-        {reply?.action && reply.action !== 'none' && <View style={[styles.action, { borderColor: colors.border }]}>
-          <Text style={{ color: colors.text }}>{reply.action === 'product' ? 'Registrar producto desde la ficha' : 'Importar a Mi catálogo'}</Text>
+        {reply?.action === 'product' && <View style={[styles.action, { borderColor: colors.border }]}>
+          {!ready ? <Text style={{ color: colors.muted }}>Adjunta y envía una foto del producto o su ficha.</Text> : productReview ? <>
+            <Text style={[styles.label, { color: colors.text }]}>Producto en revisión</Text>
+            {productReview.candidates.map(candidate => <Pressable key={candidate.id} accessibilityRole="radio"
+              accessibilityState={{ checked: existingProduct === candidate.id }} style={styles.icon} disabled={!!busy}
+              onPress={() => setExistingProduct(candidate.id)}><Text style={{ color: colors.primary }}>
+                {existingProduct === candidate.id ? '✓ ' : ''}Usar {candidate.name} · #{candidate.id}
+              </Text></Pressable>)}
+            {!!productReview.candidates.length && <Pressable accessibilityRole="radio" accessibilityState={{ checked: existingProduct === null }}
+              style={styles.icon} disabled={!!busy} onPress={() => setExistingProduct(null)}>
+              <Text style={{ color: colors.primary }}>{existingProduct === null ? '✓ ' : ''}Registrar otro producto</Text>
+            </Pressable>}
+            {existingProduct === null && <>
+              <Text style={{ color: colors.muted }}>Nombre del producto</Text>
+              <TextInput accessibilityLabel="Nombre del producto" value={productName} onChangeText={setProductName}
+                maxLength={150} editable={!busy} style={[styles.input, styles.reviewInput, { backgroundColor: colors.surface, color: colors.text }]} />
+              <Text style={{ color: colors.muted }}>Precio de venta</Text>
+              <TextInput accessibilityLabel="Precio de venta" value={productPrice} onChangeText={setProductPrice}
+                keyboardType="decimal-pad" editable={!busy} style={[styles.input, styles.reviewInput, { backgroundColor: colors.surface, color: colors.text }]} />
+            </>}
+            <PrimaryButton title="Confirmar" disabled={!!busy} onPress={confirmProduct} />
+          </> : !busy && history && activeThread && contextAttachment?.kind === 'photo' && <PrimaryButton title="Reintentar lectura"
+            onPress={() => { void run('Leyendo ficha técnica…', signal => prepareProduct(contextAttachment.photo, signal, history, activeThread.id, turns)); }} />}
+        </View>}
+        {reply?.action === 'catalog' && <View style={[styles.action, { borderColor: colors.border }]}>
+          <Text style={{ color: colors.text }}>Importar a Mi catálogo</Text>
           {reply.pricing && <Text style={{ color: colors.muted }}>
             {reply.pricing.mode === 'markup' ? 'Recargo sobre costo' : 'Margen de venta'} · {reply.pricing.percent} %
           </Text>}
           {reply.exportPdf && <Text style={{ color: colors.muted }}>Generar PDF con el logo de la empresa.</Text>}
-          {ready ? <PrimaryButton title="Continuar con esta tarea" disabled={!!busy} onPress={() => {
-            if (!operation.current && contextAttachment && onAction(reply, contextAttachment)) {
-              setReply(null); setSentAttachment(current => current ? { ...current, used: true } : null);
-            }
-          }} /> : <Text style={{ color: colors.muted }}>{attachment ? 'Envía el adjunto para que pueda revisarlo.' : reply.action === 'product' ? 'Adjunta y envía una foto del producto o su ficha.' : 'Adjunta y envía el PDF o Excel del proveedor.'}</Text>}
+          {!ready && <Text style={{ color: colors.muted }}>Adjunta y envía el PDF o Excel del proveedor.</Text>}
         </View>}
         {children}
         {busy === 'Pensando…' && <View style={[styles.bubble, styles.mine, { backgroundColor: colors.primary }]}>
@@ -236,7 +329,7 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
           </Pressable>
         </View>
       </View>
-      </>}
+      </View>
     </KeyboardAvoidingView>
   </AppModal>;
 }
@@ -247,6 +340,7 @@ const styles = StyleSheet.create({
   mark: { width: 44, height: 44, borderRadius: 15, justifyContent: 'center', alignItems: 'center' },
   title: { flex: 1, fontFamily: 'Poppins-SemiBold', fontSize: 17 },
   thread: { flex: 1 },
+  hidden: { display: 'none' },
   messages: { padding: 16, gap: 12 },
   bubble: { alignSelf: 'flex-start', maxWidth: '90%', borderRadius: 18, paddingHorizontal: 14, paddingVertical: 10 },
   mine: { alignSelf: 'flex-end' },
@@ -261,4 +355,5 @@ const styles = StyleSheet.create({
   historyTitle: { flex: 1, fontFamily: 'Poppins', fontSize: 14 },
   icon: { minWidth: 44, minHeight: 44, paddingHorizontal: 8, justifyContent: 'center', alignItems: 'center' },
   input: { flex: 1, minHeight: 44, maxHeight: 110, borderRadius: 14, paddingHorizontal: 12, paddingVertical: 10, fontFamily: 'Poppins', fontSize: 14 },
+  reviewInput: { flex: 0 },
 });

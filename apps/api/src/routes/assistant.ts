@@ -17,6 +17,7 @@ const fields = z.object({
   name: z.string().trim().min(1).max(150).optional(),
   price: z.number().min(0).max(9999999999.99).refine(value => Number(value.toFixed(2)) === value).optional(),
   createSeparate: z.boolean().default(false),
+  preview: z.boolean().default(false),
 }).strict();
 
 export function createAssistantRouter(reader?: ReceptionSheetReader, chat: AssistantChatReader = readAssistantChat) {
@@ -92,7 +93,7 @@ export function createAssistantRouter(reader?: ReceptionSheetReader, chat: Assis
         'SELECT id,name,price FROM products WHERE business_id=? AND TRIM(name)=? ORDER BY id LIMIT 5',
         [businessId, name],
       ))[0] : [];
-      if (!name || price === null || (candidates.length && !data.createSeparate)) {
+      if (data.preview || !name || price === null || (candidates.length && !data.createSeparate)) {
         await connection.commit();
         res.json({ state: 'review', name, price, candidates: candidates.map(row => ({ ...row, price: Number(row.price) })) });
         return;

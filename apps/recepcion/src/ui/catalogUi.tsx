@@ -14,7 +14,7 @@ import { KeyboardFormScroll } from './KeyboardFormScroll';
 export { normalizeCatalogText } from '../lib/catalogFilters';
 
 type PhotoVariant = 'thumbnail' | 'detail';
-export type RenderCatalogPhoto = (product: CatalogProduct, variant: PhotoVariant) => ReactNode;
+export type RenderCatalogPhoto = (product: CatalogProduct, variant: PhotoVariant, index?: number) => ReactNode;
 
 const money = new Intl.NumberFormat('es-BO', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const units = new Intl.NumberFormat('es-BO', { maximumFractionDigits: 3 });
@@ -121,9 +121,9 @@ export function FormFrame({ children, footer }: { children: ReactNode; footer: R
   );
 }
 
-export function CatalogDialog({ title, onClose, children, scale }: { title: string; onClose: () => void; children: ReactNode; scale: number }) {
+export function CatalogDialog({ title, onClose, children, scale, icon }: { title: string; onClose: () => void; children: ReactNode; scale: number; icon?: React.ComponentProps<typeof LumisDialog>['icon'] }) {
   return <LumisDialog title={title} scale={scale} onClose={onClose}
-    icon={title.includes('proveedor') ? 'storefront-outline' : title.includes('categoría') ? 'grid-outline' : title.includes('Salir') ? 'exit-outline' : 'create-outline'}>
+    icon={icon ?? (title.includes('proveedor') ? 'storefront-outline' : title.includes('categoría') ? 'grid-outline' : title.includes('Salir') ? 'exit-outline' : 'create-outline')}>
     {children}<VoiceStatus />
   </LumisDialog>;
 }

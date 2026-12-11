@@ -1,7 +1,7 @@
 import { useReceptionHost, useReceptionStyles } from './ReceptionHost';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
-import { BackHandler, Image, Keyboard, StyleSheet, Text, View } from 'react-native';
+import { BackHandler, Image, Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
 import { createCatalogId } from '../lib/catalogId';
 import { CATALOG_LIMITS } from '../lib/catalogTypes';
 import type { CatalogAddLotOperation, CatalogCategory, CatalogLot, CatalogProduct, CatalogSaveProductOperation, CatalogSupplier } from '../lib/catalogTypes';
@@ -123,7 +123,7 @@ const stepFields: (keyof Errors)[][] = [
   ['name', 'category', 'unit'], ['sizes'], ['supplier', 'quantity', 'unitCost', 'receivedOn', 'salePrice'], ['photo'],
 ];
 
-export function ProductFormScreen({ user, product, categories, suppliers, units, onAddUnit, renderPhoto, onPickPhoto, onSave, onBack, online, onReadSheet }: SheetReaderProps & {
+export function ProductFormScreen({ user, product, categories, suppliers, units, onAddUnit, renderPhoto, loadPhoto, onPickPhoto, onPickPhotos, onSave, onSaved, onBack, online, onReadSheet }: SheetReaderProps & {
   user: ReceptionUser;
   product?: CatalogProduct;
   categories: readonly CatalogCategory[];
@@ -132,7 +132,10 @@ export function ProductFormScreen({ user, product, categories, suppliers, units,
   onAddUnit(name: string): Promise<void>;
   renderPhoto?: RenderCatalogPhoto;
   onPickPhoto: (source: PhotoSource) => Promise<string | null>;
+  onPickPhotos: (source: PhotoSource, limit: number) => Promise<string[]>;
+  loadPhoto: (id: string, version: string, index?: number) => Promise<string | null>;
   onSave: (operation: CatalogSaveProductOperation) => Promise<void>;
+  onSaved: (id: string) => void;
   onBack: () => void;
 }) {
   const host = useReceptionHost();
@@ -154,7 +157,13 @@ export function ProductFormScreen({ user, product, categories, suppliers, units,
   const [sizes, setSizes] = useState<SizeDraft[]>(() => product ? productMeasurements(product).map((size, index) => ({
     key: index.toString(), name: size.name, value: String(size.value), unit: size.unit,
   })) : []);
-  const [photo, setPhoto] = useState<string>();
+  const [photos, setPhotos] = useState<string[]>([]);
+  const [cover, setCover] = useState(0);
+  const [galleryChanged, setGalleryChanged] = useState(false);
+  const [galleryReady, setGalleryReady] = useState(!product?.photoVersion);
+  const [galleryFailed, setGalleryFailed] = useState(false);
+  const [galleryRetry, setGalleryRetry] = useState(0);
+  const [savedId, setSavedId] = useState<string | null>(null);
   const [salePrice, setSalePrice] = useState(product?.salePrice?.toString() ?? '');
   const [draft, setDraft] = useState(createLotDraft);
   const [errors, setErrors] = useState<Errors>({});
@@ -165,7 +174,23 @@ export function ProductFormScreen({ user, product, categories, suppliers, units,
   const [detected, setDetected] = useState<Set<string>>(new Set());
   const [unresolved, setUnresolved] = useState<string[]>([]);
   const busy = useRef(false);
-  const exit = useExitForm(onBack, changed, saving || picking, scale);
+  const exit = useExitForm(onBack, changed, saving || picking || !!savedId, scale);
+  const existingId = product?.id;
+  const existingVersion = product?.photoVersion;
+  const existingCount = product?.photoCount ?? 1;
+  useEffect(() => {
+    if (step !== 3 || !existingId || !existingVersion || galleryReady) return;
+    let active = true;
+    void Promise.all(Array.from({ length: existingCount }, (_, index) => loadPhoto(existingId, existingVersion, index)))
+      .then(images => {
+        if (!active) return;
+        if (images.every((image): image is string => !!image)) {
+          setPhotos(images);
+          setGalleryReady(true);
+        } else setGalleryFailed(true);
+      }, () => { if (active) setGalleryFailed(true); });
+    return () => { active = false; };
+  }, [step, existingId, existingVersion, existingCount, galleryReady, galleryRetry, loadPhoto, online]);
 
   function change<T>(setter: (next: T) => void, field?: string) {
     return (next: T) => {
@@ -181,7 +206,7 @@ export function ProductFormScreen({ user, product, categories, suppliers, units,
     setUnit(values.unit || DEFAULT_CATALOG_UNIT);
     setSalePrice(values.salePrice); setDraft(previous => ({ ...previous, supplier: values.supplier,
       unitCost: values.unitCost, quantity: values.quantity }));
-    setPhoto(selectedPhoto); setChanged(true); setUnresolved(values.unresolved);
+    setPhotos([selectedPhoto]); setGalleryChanged(true); setChanged(true); setUnresolved(values.unresolved);
     setDetected(new Set(Object.entries(values).filter(([, value]) => value !== '' && value !== null && (!Array.isArray(value) || value.length > 0)).map(([key]) => key)));
     setEntry(false);
   }
@@ -192,9 +217,10 @@ export function ProductFormScreen({ user, product, categories, suppliers, units,
     setPicking(true);
     setError(null);
     try {
-      const base64 = await onPickPhoto(source);
-      if (base64) {
-        change(setPhoto)(base64);
+      const selected = await onPickPhotos(source, CATALOG_LIMITS.photos - photos.length);
+      if (selected.length) {
+        setPhotos(previous => [...previous, ...new Set(selected.filter(image => !previous.includes(image)))]);
+        setGalleryChanged(true); setChanged(true);
         setErrors(previous => ({ ...previous, photo: undefined }));
       }
     } catch (cause) {
@@ -206,7 +232,7 @@ export function ProductFormScreen({ user, product, categories, suppliers, units,
   }
 
   async function advance() {
-    if (busy.current || !host.allows('writeCatalog', user.role === 'admin')) return;
+    if (busy.current || savedId || !host.allows('writeCatalog', user.role === 'admin')) return;
     const problems: Errors = {};
     const parsedSizes = parseSizes(sizes);
     const parsedPrice = decimal(salePrice, CATALOG_LIMITS.money, 2);
@@ -216,7 +242,7 @@ export function ProductFormScreen({ user, product, categories, suppliers, units,
     if (!validCatalogUnit(unit)) problems.unit = 'Selecciona una unidad de medida válida.';
     if (!parsedSizes) problems.sizes = 'Revisa el valor y la unidad de cada medida. Usa hasta tres decimales.';
     if (parsedPrice === null) problems.salePrice = 'Ingresa un precio de venta válido con hasta dos decimales.';
-    if (!photo && !product?.photoVersion) problems.photo = 'Toma una foto o elige una de la galería.';
+    if (!photos.length && !product?.photoVersion) problems.photo = 'Toma una foto o elige una de la galería.';
     const blockedStep = [
       !!(problems.name || problems.category || problems.unit),
       !!problems.sizes,
@@ -246,11 +272,14 @@ export function ProductFormScreen({ user, product, categories, suppliers, units,
         id: createCatalogId(),
         kind: 'save-product',
         product: { id, name: name.trim(), subtitle: subtitle.trim(), description: description.trim(), categoryId: category.value.id, unit, measurements: parsedSizes, finishes, sizes: [], tones, salePrice: parsedPrice },
-        photo,
+        ...(galleryChanged ? { photo: photos[cover], additionalPhotos: photos.filter((_, index) => index !== cover) } : {}),
         firstLot: lot ? { ...lot, productId: id, id: createCatalogId(), unit } : undefined,
         category: category.created ? category.value : undefined,
         supplier: lot && draft.supplier?.created ? draft.supplier.value : undefined,
       });
+      setChanged(false);
+      if (product) onSaved(id);
+      else setSavedId(id);
     } catch (cause) {
       setError(describeError(cause, 'No se pudo guardar el producto en este dispositivo.'));
     } finally {
@@ -261,14 +290,15 @@ export function ProductFormScreen({ user, product, categories, suppliers, units,
 
   const price = decimal(salePrice, CATALOG_LIMITS.money, 2);
   const cost = decimal(draft.unitCost, CATALOG_LIMITS.money, 2);
-  const editingDisabled = saving || picking;
+  const editingDisabled = saving || picking || !!savedId;
+  const galleryDisabled = editingDisabled || !galleryReady;
   if (!host.allows('writeCatalog', user.role === 'admin')) return <Page>
     <Title title="Producto" scale={scale} onBack={onBack} />
     <Notice message="Tienes acceso de consulta. No se guardarán cambios en el producto." scale={scale} tone="warning" />
   </Page>;
   if (entry) return <ProductScanEntry scale={scale} online={online} onPickPhoto={onPickPhoto} onReadSheet={onReadSheet}
     onBack={onBack} onRead={applySheet} onManual={selected => {
-      if (selected) { setPhoto(selected); setChanged(true); }
+      if (selected) { setPhotos([selected]); setGalleryChanged(true); setChanged(true); }
       setEntry(false);
     }} />;
   return (
@@ -333,17 +363,40 @@ export function ProductFormScreen({ user, product, categories, suppliers, units,
       )}
       {step === 3 && (
         <Card>
-          {(photo || (product && renderPhoto)) && <ProductPhotoBox variant="detail">
-            {photo ? <Image source={{ uri: `data:image/jpeg;base64,${photo}` }} style={styles.preview} resizeMode="contain" accessibilityLabel="Vista previa de la foto" /> : product && renderPhoto?.(product, 'detail')}
+          {(photos[cover] || (product && renderPhoto)) && <ProductPhotoBox variant="detail">
+            {photos[cover] ? <Image source={{ uri: `data:image/jpeg;base64,${photos[cover]}` }} style={styles.preview} resizeMode="contain" accessibilityLabel="Vista previa de la portada" /> : product && renderPhoto?.(product, 'detail')}
           </ProductPhotoBox>}
-          <Button label="Tomar foto" icon="camera-outline" onPress={() => void pick('camera')} scale={scale} tone="secondary" disabled={editingDisabled} />
-          <Button label="Elegir de la galería" icon="images-outline" onPress={() => void pick('library')} scale={scale} tone="secondary" disabled={editingDisabled} />
-          {picking && <Muted scale={scale} live>Preparando foto…</Muted>}
+          {photos.length > 0 && <View style={styles.gallery}>
+            {photos.map((image, index) => <View key={index} style={styles.galleryItem}>
+              <Pressable accessibilityRole="button" accessibilityState={{ selected: index === cover }} accessibilityLabel={`Elegir foto ${index + 1} como portada`}
+                disabled={galleryDisabled} onPress={() => { setCover(index); setGalleryChanged(true); setChanged(true); }}
+                style={[styles.galleryPhoto, { borderColor: index === cover ? host.colors.accent : host.colors.border }]}>
+                <Image source={{ uri: `data:image/jpeg;base64,${image}` }} style={styles.preview} resizeMode="cover" />
+              </Pressable>
+              <Muted scale={scale}>{index === cover ? 'Portada' : 'Foto ' + (index + 1)}</Muted>
+              {photos.length > 1 && <Pressable accessibilityRole="button" accessibilityLabel={`Quitar foto ${index + 1}`}
+                style={styles.galleryRemove} disabled={galleryDisabled} onPress={() => {
+                  setPhotos(previous => previous.filter((_, position) => position !== index));
+                  setCover(previous => previous === index ? 0 : previous > index ? previous - 1 : previous);
+                  setGalleryChanged(true); setChanged(true);
+                }}><Text style={{ color: host.colors.error }}>Quitar</Text></Pressable>}
+            </View>)}
+          </View>}
+          <Button label="Tomar foto" icon="camera-outline" onPress={() => void pick('camera')} scale={scale} tone="secondary" disabled={galleryDisabled || photos.length >= CATALOG_LIMITS.photos} />
+          <Button label="Añadir de la galería" icon="images-outline" onPress={() => void pick('library')} scale={scale} tone="secondary" disabled={galleryDisabled || photos.length >= CATALOG_LIMITS.photos} />
+          {picking && <Muted scale={scale} live>Preparando fotos…</Muted>}
+          {!galleryReady && (galleryFailed
+            ? <Button label="Reintentar cargar fotos" onPress={() => { setGalleryFailed(false); setGalleryRetry(value => value + 1); }} scale={scale} tone="secondary" />
+            : <Muted scale={scale} live>Cargando fotos…</Muted>)}
           {errors.photo && <Notice message={errors.photo} scale={scale} />}
         </Card>
       )}
       {error && <Notice message={error} scale={scale} />}
       {exit.dialog}
+      {savedId && <CatalogDialog title="Producto registrado" icon="checkmark-circle-outline" scale={scale} onClose={() => onSaved(savedId)}>
+        <Muted scale={scale}>{name.trim()} ya está en el catálogo de Recepción.</Muted>
+        <Button label="Ver producto" onPress={() => onSaved(savedId)} scale={scale} />
+      </CatalogDialog>}
     </FormFrame>
   );
 }
@@ -425,4 +478,8 @@ const baseStyles = StyleSheet.create({
   numericFields: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
   numericCell: { flexBasis: 135, flexGrow: 1 },
   preview: { flex: 1, width: '100%' },
+  gallery: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  galleryItem: { width: 82, alignItems: 'center', gap: 4 },
+  galleryPhoto: { width: 78, height: 70, borderWidth: 2, borderRadius: 12, overflow: 'hidden' },
+  galleryRemove: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 10 },
 });

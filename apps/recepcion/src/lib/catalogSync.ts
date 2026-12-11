@@ -1,4 +1,5 @@
 import type { CatalogOperation, CatalogSnapshot } from './catalogTypes';
+import { catalogPhotoKey } from './catalogTypes';
 import { buildProductionCosting } from './productionCost';
 import { catalogUnitKey } from './catalogUnits';
 
@@ -30,7 +31,7 @@ interface CatalogSyncOptions {
   store: CatalogStore;
   fetchCatalog(): Promise<CatalogSnapshot>;
   apply(operation: CatalogOperation): Promise<void>;
-  fetchPhoto(productId: string): Promise<{ base64: string; version: string }>;
+  fetchPhoto(productId: string, index?: number): Promise<{ base64: string; version: string }>;
   changed?(state: CatalogSyncSnapshot): void;
   accessChanged?(failure: unknown): void;
   shouldRevokeAccess?(failure: unknown): boolean;
@@ -80,6 +81,7 @@ function overlay(remote: CatalogSnapshot, operations: readonly CatalogOperation[
       ...operation.product,
       artDone: previous?.artDone ?? false,
       photoVersion: operation.photo ? operation.id : previous?.photoVersion ?? '',
+      photoCount: operation.additionalPhotos ? 1 + operation.additionalPhotos.length : previous?.photoCount ?? (operation.photo ? 1 : undefined),
       createdOn: previous?.createdOn ?? operation.createdOn ?? operation.firstLot?.receivedOn,
     });
   }
@@ -245,20 +247,22 @@ export function createCatalogSync({
     return task;
   }
 
-  async function readPhoto(productId: string, version: string): Promise<string | null> {
-    const isVisible = () => !stopped && catalog.products.some(product => product.id === productId && product.photoVersion === version);
+  async function readPhoto(productId: string, version: string, index: number): Promise<string | null> {
+    const isVisible = () => !stopped && catalog.products.some(product => product.id === productId && product.photoVersion === version
+      && index >= 0 && index < (product.photoCount ?? 1));
     await initialize();
     if (!isVisible()) return null;
     const pendingPhoto = operations.find(operation => operation.id === version);
-    if (pendingPhoto?.kind === 'save-product' && pendingPhoto.photo) return pendingPhoto.photo;
-    const cached = await store.getPhoto(scope, productId, version);
+    if (pendingPhoto?.kind === 'save-product' && pendingPhoto.photo) return index ? pendingPhoto.additionalPhotos?.[index - 1] ?? null : pendingPhoto.photo;
+    const key = catalogPhotoKey(productId, index);
+    const cached = await store.getPhoto(scope, key, version);
     if (!isVisible()) return null;
     if (cached || !online) return cached;
     try {
-      const result = await fetchPhoto(productId);
+      const result = await fetchPhoto(productId, index);
       if (!isVisible() || result.version !== version) return null;
       await write(async () => {
-        if (isVisible()) await store.putPhoto(scope, productId, version, result.base64);
+        if (isVisible()) await store.putPhoto(scope, key, version, result.base64);
       });
       return isVisible() ? result.base64 : null;
     } catch (failure) {
@@ -294,11 +298,11 @@ export function createCatalogSync({
       });
       if (online) void refresh();
     },
-    loadPhoto(productId: string, version: string) {
-      const key = `${productId}/${version}`;
+    loadPhoto(productId: string, version: string, index = 0) {
+      const key = `${productId}/${version}/${index}`;
       const pending = photoRequests.get(key);
       if (pending) return pending;
-      const request = readPhoto(productId, version).finally(() => photoRequests.delete(key));
+      const request = readPhoto(productId, version, index).finally(() => photoRequests.delete(key));
       photoRequests.set(key, request);
       return request;
     },

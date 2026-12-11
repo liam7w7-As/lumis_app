@@ -41,9 +41,14 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
     '../../../recepcion/src/lib/catalogPhoto': { pickCatalogPhoto: async () => photo },
     '../../../api/src/contracts/assistantChat': { assistantFirstName },
     '../theme/ThemeContext': { useTheme: () => ({ colors: { primary: '#7355ff' } }) },
-    '../lib/api': { requestOnline: async (_path: string, options: any) => {
+    '../offline/runtime': { rememberAssistantProduct: async () => {} },
+    '../lib/api': { requestOnline: async (path: string, options: any) => {
       requests.push(JSON.parse(JSON.stringify(options.body)));
-      return { data: { text: 'Veo la foto, Ana.', action: 'product', pricing: null, exportPdf: false } };
+      if (path.endsWith('/product-sheet')) return { data: {} };
+      if (path.endsWith('/products')) return { data: options.body.preview
+        ? { state: 'review', name: 'Plafón', price: 12, candidates: [] }
+        : { state: 'saved', product: { id: 1, name: 'Plafón' } } };
+      return { data: { text: 'Veo la foto, Ana.', action: options.body.attachment === 'photo' ? 'product' : 'none', pricing: null, exportPdf: false } };
     } },
     '../supplierCatalog/ids': { createSupplierCatalogId: () => String(++id) }, './AppModal': { AppModal: 'AppModal' },
     './PrimaryButton': { PrimaryButton: 'PrimaryButton' },
@@ -99,8 +104,14 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
   find('Mensaje al asistente').props.onChangeText('Esa es');
   find('Enviar mensaje').props.onPress();
   await settle();
-  assert.equal(requests[1].photoBase64, photo);
-  assert.equal(requests[1].turns.at(-1)?.text, 'Esa es');
+  assert.equal(requests[2].preview, true);
+  assert.equal(requests[3].photoBase64, photo);
+  assert.equal(requests[3].turns.at(-1)?.text, 'Esa es');
+  assert.equal(requests[5].preview, true);
+  nodes(render()).find(node => node.props.title === 'Confirmar').props.onPress();
+  await settle();
+  assert.equal(requests[6].name, 'Plafón');
+  assert.match(JSON.stringify(render()), /Producto registrado: Plafón/);
 
   await remount();
   assert.match(JSON.stringify(render()), /Veo la foto, Ana\./);

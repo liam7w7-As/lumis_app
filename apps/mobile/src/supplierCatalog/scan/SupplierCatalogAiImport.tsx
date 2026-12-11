@@ -19,6 +19,9 @@ import { CatalogScanReview } from './CatalogScanReview';
 import { SupplierCatalogPdfRenderer } from './SupplierCatalogPdfRenderer';
 import { persistCatalogPage, removeCatalogMedia, selectCatalogImages, selectCatalogPdf } from './media';
 import { isCatalogUpdateCancelled } from '../updates/coordinator';
+import { FormModal } from '../../components/FormModal';
+import { useTheme } from '../../theme/ThemeContext';
+import { Text } from 'react-native';
 
 export interface SupplierCatalogAiImportProps {
   visible: boolean;
@@ -28,6 +31,7 @@ export interface SupplierCatalogAiImportProps {
   suspended?: boolean;
   unassigned?: boolean;
   assistant?: boolean;
+  inline?: boolean;
   autoReadPdf?: boolean;
   attachment?: DocumentPickerAsset;
   onClose(): void;
@@ -40,10 +44,11 @@ export function SupplierCatalogAiImport(props: SupplierCatalogAiImportProps) {
   return <ScanImportSession key={scope + token + props.catalog.id} {...props} catalog={props.catalog} token={token} scope={scope} />;
 }
 
-function ScanImportSession({ catalog, token, scope, disabled = false, suspended = false, unassigned = false, assistant = false, autoReadPdf = false, attachment, onClose, onImport }: SupplierCatalogAiImportProps & {
+function ScanImportSession({ catalog, token, scope, disabled = false, suspended = false, unassigned = false, assistant = false, inline = false, autoReadPdf = false, attachment, onClose, onImport }: SupplierCatalogAiImportProps & {
   catalog: SupplierCatalog; token: string; scope: string;
 }) {
   const catalogs = useSupplierCatalog();
+  const { colors } = useTheme();
   const { license, refresh: refreshLicense } = useLicense();
   const network = Network.useNetworkState();
   const connected = network.isConnected !== false && network.isInternetReachable !== false;
@@ -60,6 +65,8 @@ function ScanImportSession({ catalog, token, scope, disabled = false, suspended 
   const [localError, setLocalError] = useState<string | null>(null);
   const [pdfFailed, setPdfFailed] = useState(false);
   const [pdfAttempt, setPdfAttempt] = useState(0);
+  const [autoReview, setAutoReview] = useState(false);
+  const autoReviewed = useRef(false);
   const reader = useMemo(() => createCatalogPageReader(requestOnline, token, unassigned ? null : catalog.id, assistant), [token, catalog.id, unassigned, assistant]);
   useEffect(() => {
     alive.current = true;
@@ -113,6 +120,10 @@ function ScanImportSession({ catalog, token, scope, disabled = false, suspended 
   };
   const choosePdf = async (selected?: DocumentPickerAsset) => {
     if (!allowed()) return;
+    if (inline && selected && engine.current!.snapshot().draft.pages.length) {
+      setLocalError('Hay una lectura pendiente. Continúala o descártala para importar otro PDF.');
+      return;
+    }
     if (selected && engine.current!.snapshot().draft.preparation) { setLocalError('Termina o descarta el PDF pendiente antes de añadir otro.'); return; }
     if (engine.current!.snapshot().draft.preparation) { setLocalError(null); setPdfFailed(false); setPdfAttempt(value => value + 1); return; }
     work.current = true; setWorking(true); setLocalError(null);
@@ -181,6 +192,7 @@ function ScanImportSession({ catalog, token, scope, disabled = false, suspended 
           automaticDocument.current = null;
           pageWork.current = false;
           await read();
+          if (alive.current) setAutoReview(true);
         }
       }
     } catch (problem) { if (alive.current) { setPdfFailed(true); report(problem); } }
@@ -241,11 +253,21 @@ function ScanImportSession({ catalog, token, scope, disabled = false, suspended 
     } catch (problem) { report(problem); }
     finally { saveLock.current = false; if (alive.current) { work.current = false; setSaving(false); } }
   };
+  const autoSave = useRef(save);
+  useLayoutEffect(() => { autoSave.current = save; });
+  useEffect(() => {
+    if (!inline || !autoReview || !canSave || autoReviewed.current || suspended) return;
+    autoReviewed.current = true;
+    void autoSave.current();
+  }, [inline, autoReview, canSave, suspended]);
   const quota = license?.quotas.scans.remaining;
   const statusText = saving ? 'Guardando artículos…' : preparing ? `Preparando PDF · página ${preparation.nextPage}${preparation.total ? ` de ${preparation.total}` : ''}`
     : working ? 'Preparando archivos…' : state.reading ? `Leyendo página ${state.progress?.current ?? 1} de ${state.progress?.total ?? 1}…` : '';
   return <>
-    <CatalogScanReview visible={!suspended} pdfOnly={assistant} title={assistant ? 'Importar PDF del proveedor' : catalog.name} pages={state.draft.pages} rows={state.draft.rows} issues={review.issues} ready={state.ready}
+    {inline && !suspended && !localError && !state.error && !pdfFailed && (!autoReview || canSave) &&
+      <FormModal inline visible title="Leyendo PDF" onClose={onClose}><Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>{statusText || 'Preparando la revisión del catálogo…'}</Text></FormModal>}
+    <CatalogScanReview inline={inline} visible={!suspended && (!inline || !!localError || !!state.error || pdfFailed || (autoReview && !canSave && !saving))}
+      pdfOnly={assistant} title={assistant ? 'Importar PDF del proveedor' : catalog.name} pages={state.draft.pages} rows={state.draft.rows} issues={review.issues} ready={state.ready}
       busy={working || saving || preparing} reading={state.reading} canRead={canRead} canSave={canSave} disabled={disabled}
       statusText={statusText} error={localError || state.error} hasDraft={!!preparation || !!state.draft.pages.length || !!state.draft.rows.length}
       recovery={!state.ready && !!state.error} onRecover={() => { void recover(); }}

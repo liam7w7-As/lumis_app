@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import type { RecepcionRequest } from '../lib/recepcionAuth';
-import { getRecepcionCatalog, getRecepcionProductPhoto, syncRecepcionCatalog } from '../lib/recepcionCatalog';
+import { getRecepcionCatalog, getRecepcionProductPhoto, receptionPhotoIndex, syncRecepcionCatalog } from '../lib/recepcionCatalog';
 import { catalogId, catalogOperation } from '../lib/recepcionCatalogSchema';
 
 export const recepcionCatalogRouter = Router();
@@ -14,7 +14,7 @@ recepcionCatalogRouter.get('/', async (req: RecepcionRequest, res, next) => {
 recepcionCatalogRouter.get('/products/:id/photo', async (req: RecepcionRequest, res, next) => {
   try {
     const id = catalogId.parse(req.params.id);
-    res.json(await getRecepcionProductPhoto(req.recepcionUser!.businessId, id));
+    res.json(await getRecepcionProductPhoto(req.recepcionUser!.businessId, id, undefined, receptionPhotoIndex(req.query.index)));
   } catch (error) { next(error); }
 });
 

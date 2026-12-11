@@ -24,6 +24,7 @@ export const emptyCatalogScanDraft = (): CatalogScanDraft => ({ version: 1, page
 export const CATALOG_SCAN_MAX_PAGES = 50;
 
 export interface CatalogScanReviewProps {
+  inline?: boolean;
   visible: boolean;
   pdfOnly?: boolean;
   title: string;

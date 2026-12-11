@@ -22,14 +22,14 @@ import { catalogSearchKey } from './catalogFormModel';
 
 type Review = { items: SupplierCatalogItemInput[]; source: QuickImportSource; draftKey?: string };
 type QuickImportProps = {
-  mode: 'file' | 'scan'; assistant?: boolean; attachment?: DocumentPickerAsset; pricing?: CatalogPricingRule; exportPdf?: boolean; beforeSave?(): Promise<void>; onClose(): void; onSaved(supplierId: string, catalogId: string): void;
+  mode: 'file' | 'scan'; assistant?: boolean; inline?: boolean; attachment?: DocumentPickerAsset; pricing?: CatalogPricingRule; exportPdf?: boolean; beforeSave?(): Promise<void>; onClose(): void; onSaved(supplierId: string, catalogId: string): void;
 };
 export function SupplierCatalogQuickImport(props: QuickImportProps) {
   const { token, user } = useAuth();
   if (!token || !user || user.role !== 'admin') return null;
   return <QuickImportSession key={[token, user.businessId, user.id, user.role].join(':')} {...props} token={token} user={user} />;
 }
-function QuickImportSession({ mode, assistant = false, attachment, pricing, exportPdf = false, beforeSave, onClose, onSaved, token, user }: QuickImportProps & { token: string; user: User }) {
+function QuickImportSession({ mode, assistant = false, inline = false, attachment, pricing, exportPdf = false, beforeSave, onClose, onSaved, token, user }: QuickImportProps & { token: string; user: User }) {
   const { business } = useBusiness();
   const state = useSupplierCatalog();
   const { colors } = useTheme();
@@ -98,14 +98,14 @@ function QuickImportSession({ mode, assistant = false, attachment, pricing, expo
   const catalog = cursor ? quickImportCatalog(cursor, currency) : null;
   const matches = supplierId === null && supplierName.trim() ? state.snapshot.suppliers.filter(supplier => catalogSearchKey(supplier.name).includes(catalogSearchKey(supplierName))).slice(0, 5) : [];
   return <>
-    {!catalog && <FormModal visible title="Abrir importación" onClose={onClose} icon="document-attach-outline">
+    {!catalog && <FormModal visible inline={inline} title="Abrir importación" onClose={onClose} icon="document-attach-outline">
       {error ? <><Text style={{ color: colors.error }}>{error}</Text><PrimaryButton title="Reintentar" onPress={() => setAttempt(value => value + 1)} /></>
         : <ActivityIndicator color={colors.primary} />}
     </FormModal>}
-    {catalog && (mode === 'file' ? <SupplierCatalogImport visible assistant={assistant} attachment={attachment} catalog={catalog} suspended={!!review} disabled={!state.canManage}
-      onClose={close} onImport={requestAssignment} /> : <SupplierCatalogAiImport visible unassigned assistant={assistant} attachment={attachment} autoReadPdf={!!attachment || !!pricing} catalog={catalog} suspended={!!review}
+    {catalog && (mode === 'file' ? <SupplierCatalogImport visible assistant={assistant} inline={inline} attachment={attachment} catalog={catalog} suspended={!!review} disabled={!state.canManage}
+      onClose={close} onImport={requestAssignment} /> : <SupplierCatalogAiImport visible unassigned assistant={assistant} inline={inline} attachment={attachment} autoReadPdf={!!attachment || !!pricing} catalog={catalog} suspended={!!review}
       disabled={!state.canManage} onClose={close} onImport={requestAssignment} />)}
-    <FormModal visible={!!review} title="Guardar catálogo" icon="albums-outline" onClose={cancelAssignment}>
+    <FormModal visible={!!review} inline={inline} title="Guardar catálogo" icon="albums-outline" onClose={cancelAssignment}>
       <Text style={[styles.caption, { color: colors.muted }]}>{review?.items.length} artículos revisados · {review?.source.name}</Text>
       <View style={styles.field}><Text style={{ color: colors.muted }}>Proveedor</Text><TextInput accessibilityLabel="Nombre del proveedor" placeholder="Nombre del proveedor"
         placeholderTextColor={colors.muted} value={supplierName} onChangeText={value => { setSupplierName(value); setSupplierId(null); }} editable={!busy} maxLength={150} style={[styles.input, { color: colors.text, borderColor: colors.border }]} /></View>
@@ -121,8 +121,9 @@ function QuickImportSession({ mode, assistant = false, attachment, pricing, expo
       </Text>}
       {!!pricedReview?.error && <Text accessibilityRole="alert" style={{ color: colors.error }}>{pricedReview.error}</Text>}
       {!!error && <Text accessibilityRole="alert" style={{ color: colors.error }}>{error}</Text>}
-      <PrimaryButton title={busy ? 'Guardando…' : exportPdf ? 'Guardar y generar PDF' : 'Guardar catálogo'} disabled={busy || !state.canManage || !!pricedReview?.error} onPress={() => { void save(); }} />
-      <Pressable accessibilityRole="button" disabled={busy} onPress={cancelAssignment} style={styles.back}><Text style={{ color: colors.primary }}>Volver a la revisión</Text></Pressable>
+      <PrimaryButton title={busy ? 'Guardando…' : inline ? 'Confirmar' : exportPdf ? 'Guardar y generar PDF' : 'Guardar catálogo'}
+        disabled={busy || !state.canManage || !!pricedReview?.error || (inline && (!name.trim() || (!supplierId && !supplierName.trim())))} onPress={() => { void save(); }} />
+      {!inline && <Pressable accessibilityRole="button" disabled={busy} onPress={cancelAssignment} style={styles.back}><Text style={{ color: colors.primary }}>Volver a la revisión</Text></Pressable>}
     </FormModal>
   </>;
 }
