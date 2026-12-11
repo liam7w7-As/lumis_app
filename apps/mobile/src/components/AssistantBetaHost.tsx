@@ -84,10 +84,13 @@ function AssistantAccess({ token, historyScope }: { token: string; historyScope:
   }, [check]);
   const revoke = () => { verification.current?.controller.abort(); setEnabled(false); setView(null); };
   if (!enabled) return null;
+  const launcherSide = path === '/quotes' || path === '/pos'
+    ? { left: insets.left + 16 }
+    : { right: insets.right + 16 };
   return <>
     <Pressable accessibilityRole="button" accessibilityLabel="Abrir Asistente Lumis"
       onPress={() => { void check().then(allowed => { if (allowed) setView('chat'); }); }}
-      style={[styles.launcher, { right: insets.right + 16, bottom: insets.bottom + 16, backgroundColor: colors.primary }]}>
+      style={[styles.launcher, launcherSide, { bottom: insets.bottom + 16, backgroundColor: colors.primary }]}>
       <Ionicons name="chatbubble-ellipses-outline" size={23} color={colors.onPrimary} />
     </Pressable>
     <AssistantConversation visible={view === 'chat'} token={token} historyScope={historyScope} accountName={user?.name}
