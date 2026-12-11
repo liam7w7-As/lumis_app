@@ -1,0 +1,37 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { assistantChatInput, readAssistantChat } from '../src/lib/assistantChat';
+
+test('el chat envía la imagen real y solo el primer nombre de la cuenta al lector', async t => {
+  const originalKey = process.env.OPENAI_API_KEY;
+  process.env.OPENAI_API_KEY = 'mock-assistant-key';
+  t.after(() => {
+    if (originalKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = originalKey;
+  });
+  const photoBase64 = Buffer.from([255, 216, 255, 217]).toString('base64');
+  const turns = [{ role: 'user', text: 'Agrega el producto de la foto.' }];
+  const input = assistantChatInput.parse({ turns, attachment: 'photo', photoBase64 });
+  const payloads: any[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    assert.equal(url, 'https://api.openai.com/v1/responses');
+    payloads.push(JSON.parse(String(options.body)));
+    return Response.json({ status: 'completed', output: [{ content: [{ type: 'output_text',
+      text: JSON.stringify({ text: 'Veo la foto, Ana.', action: 'product', exportPdf: false, mode: null, percent: null }),
+    }] }] });
+  });
+
+  await readAssistantChat(input, true, 'Ana Pérez');
+  const [metadata, image] = payloads[0].input[0].content;
+  assert.deepEqual(JSON.parse(metadata.text), { firstName: 'Ana', turns, attachment: 'photo', photoIncluded: true });
+  assert.deepEqual(image, { type: 'input_image', image_url: 'data:image/jpeg;base64,' + photoBase64, detail: 'high' });
+  assert.equal(payloads[0].store, false);
+
+  const link = assistantChatInput.parse({ turns: [{ role: 'user', text: 'https://ejemplo.test/foto.jpg' }], attachment: null });
+  await readAssistantChat(link, true, 'Ana Pérez');
+  assert.equal(payloads[1].input[0].content.length, 1, 'Un enlace pegado nunca se descarga ni se envía como imagen.');
+  assert.equal(JSON.parse(payloads[1].input[0].content[0].text).photoIncluded, false);
+  assert.throws(() => assistantChatInput.parse({ turns, attachment: 'photo', photoBase64: 'dGV4dG8=' }), /Selecciona una imagen/);
+  assert.equal(assistantChatInput.safeParse({ turns, attachment: 'pdf', photoBase64 }).success, false);
+  assert.equal(assistantChatInput.safeParse({ turns, attachment: 'photo', photoBase64: 'A'.repeat(666669) }).success, false);
+});

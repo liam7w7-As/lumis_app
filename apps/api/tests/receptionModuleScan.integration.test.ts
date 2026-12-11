@@ -59,8 +59,14 @@ test('el escaneo de Recepción integrada comparte cupos, reservas y sesiones con
   let quoteReader: QuoteImageReader = async () => [{ name: 'Artículo', quantity: 1, unit: null, unitPrice: 0, codigoInterno: null }];
   const server = createApp({
     receptionSheetReader: async image => { receptionReads++; return receptionReader(image); },
-    assistantChatReader: async (input) => {
+    assistantChatReader: async (input, _canImport, accountName) => {
       chatReads++;
+      if (input.photo) {
+        assert.equal(input.attachment, 'photo');
+        assert.equal(input.photo.ext, 'png');
+        assert.equal(accountName, 'Ana Pérez');
+        return { text: 'Veo la foto, Ana.', action: 'product', mode: null, percent: null, exportPdf: false };
+      }
       return { text: 'Puedo preparar ese catálogo.', action: 'catalog', mode: 'markup', percent: 20, exportPdf: input.attachment === 'excel' };
     },
     quoteImageReader: async image => { quoteReads++; return quoteReader(image); },
@@ -303,6 +309,12 @@ test('el escaneo de Recepción integrada comparte cupos, reservas y sesiones con
     assert.equal((await call(prefix + '/access', admin.token)).enabled, true);
     assert.equal((await call(prefix + '/access', seller.token)).enabled, false);
     const reply = await chat(admin.token);
+    await db.execute('UPDATE users SET name=? WHERE id=?', ['Ana Pérez', admin.id]);
+    const photoReply = await call(prefix + '/chat', admin.token, 'POST', {
+      turns: [{ role: 'user', text: 'Te envío esta foto.' }], attachment: 'photo', photoBase64: image,
+    });
+    assert.equal(photoReply.text, 'Veo la foto, Ana.');
+    assert.equal(photoReply.action, 'product');
     assert.deepEqual(reply.pricing, { mode: 'markup', percent: 20, rounding: 'cent' });
     assert.equal(reply.action, 'catalog');
     assert.equal(reply.exportPdf, true);

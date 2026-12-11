@@ -2,16 +2,22 @@ import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { pool } from '../db/pool';
 import { ApiError } from '../middlewares/errorHandler';
 
-export async function assistantBetaEnabled(userId: number, businessId: number, db: PoolConnection | typeof pool = pool, lock = false) {
+async function assistantBetaAccount(userId: number, businessId: number, db: PoolConnection | typeof pool = pool, lock = false) {
   const [rows] = await db.query<RowDataPacket[]>(
-    'SELECT enabled, assistant_beta FROM users WHERE id=? AND business_id=?' + (lock ? ' FOR UPDATE' : ''),
+    'SELECT enabled, assistant_beta, name FROM users WHERE id=? AND business_id=?' + (lock ? ' FOR UPDATE' : ''),
     [userId, businessId],
   );
-  return !!rows[0]?.enabled && !!rows[0]?.assistant_beta;
+  return rows[0]?.enabled && rows[0]?.assistant_beta ? { name: rows[0].name as string } : null;
+}
+
+export async function assistantBetaEnabled(userId: number, businessId: number) {
+  return !!await assistantBetaAccount(userId, businessId);
 }
 
 export async function assertAssistantBeta(userId: number, businessId: number, db?: PoolConnection, lock = false) {
-  if (!await assistantBetaEnabled(userId, businessId, db, lock)) {
+  const account = await assistantBetaAccount(userId, businessId, db, lock);
+  if (!account) {
     throw new ApiError(403, 'El asistente beta no está habilitado para tu usuario.', 'ASSISTANT_DISABLED');
   }
+  return account;
 }

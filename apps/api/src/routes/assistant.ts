@@ -5,7 +5,7 @@ import { pool } from '../db/pool';
 import { assistantBetaEnabled, assertAssistantBeta } from '../lib/assistantBeta';
 import { assistantChatInput, readAssistantChat, validateAssistantReply, type AssistantChatReader } from '../lib/assistantChat';
 import { assertWritable } from '../lib/licenses';
-import { receptionSheetSchema, type ReceptionSheetReader } from '../lib/recepcionVision';
+import { readAssistantProductPhoto, receptionSheetSchema, type ReceptionSheetReader } from '../lib/recepcionVision';
 import { ApiError, notFound } from '../middlewares/errorHandler';
 import { authenticateUser, type AuthRequest } from '../middlewares/requireAuth';
 import { createReceptionModuleScanRouter } from './receptionModuleScan';
@@ -28,7 +28,7 @@ export function createAssistantRouter(reader?: ReceptionSheetReader, chat: Assis
     let usage: { start: number; count: number; running: boolean } | undefined;
     try {
       const { userId, businessId } = req;
-      await assertAssistantBeta(userId!, businessId!);
+      const account = await assertAssistantBeta(userId!, businessId!);
       const input = assistantChatInput.parse(req.body);
       const scope = businessId + ':' + userId;
       const now = Date.now();
@@ -47,7 +47,7 @@ export function createAssistantRouter(reader?: ReceptionSheetReader, chat: Assis
       usage.running = true;
       usage.count++;
       const canImport = req.role === 'admin';
-      const reply = await chat(input, canImport);
+      const reply = await chat(input, canImport, account.name);
       await assertAssistantBeta(userId!, businessId!);
       res.json(validateAssistantReply(reply, canImport));
     } catch (error) { next(error); }
@@ -58,7 +58,7 @@ export function createAssistantRouter(reader?: ReceptionSheetReader, chat: Assis
       res.json({ enabled: await assistantBetaEnabled(req.userId!, req.businessId!) });
     } catch (error) { next(error); }
   });
-  router.use('/product-sheet', createReceptionModuleScanRouter(reader, true));
+  router.use('/product-sheet', createReceptionModuleScanRouter(reader ?? readAssistantProductPhoto, true));
   router.post('/products', async (req: AuthRequest, res, next) => {
     let connection;
     try {

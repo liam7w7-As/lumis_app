@@ -89,7 +89,7 @@ function AssistantAccess({ token }: { token: string }) {
       style={[styles.launcher, { right: insets.right + 16, bottom: insets.bottom + 16, backgroundColor: colors.primary }]}>
       <Ionicons name="chatbubble-ellipses-outline" size={23} color={colors.onPrimary} />
     </Pressable>
-    <AssistantConversation visible={view === 'chat'} token={token} onClose={() => setView(null)} onRevoke={revoke}
+    <AssistantConversation visible={view === 'chat'} token={token} accountName={user?.name} onClose={() => setView(null)} onRevoke={revoke}
       onAction={(reply, attachment) => {
         if (reply.action === 'product' && attachment.kind === 'photo') {
           setTaskAttachment(attachment);

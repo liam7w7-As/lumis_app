@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ActivityIndicator, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Image, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as DocumentPicker from 'expo-document-picker';
 import { pickCatalogPhoto } from '../../../recepcion/src/lib/catalogPhoto';
-import type { AssistantChatReply, AssistantChatTurn } from '../../../api/src/contracts/assistantChat';
+import { assistantFirstName, type AssistantChatReply, type AssistantChatTurn } from '../../../api/src/contracts/assistantChat';
 import { useTheme } from '../theme/ThemeContext';
 import { ApiError, requestOnline } from '../lib/api';
 import { createSupplierCatalogId } from '../supplierCatalog/ids';
@@ -15,17 +15,22 @@ export type AssistantPhoto = { base64: string; scanId: string };
 export type AssistantAttachment = { kind: 'photo'; photo: AssistantPhoto }
   | { kind: 'pdf' | 'excel'; asset: DocumentPicker.DocumentPickerAsset };
 
-export function AssistantConversation({ visible, token, onClose, onRevoke, onAction, children }: {
-  visible: boolean; token: string; onClose(): void; onRevoke(): void;
+type ConversationTurn = AssistantChatTurn & { attachmentLabel?: string };
+const attachmentLabel = (attachment: AssistantAttachment) => attachment.kind === 'photo' ? 'Foto del producto' : attachment.asset.name;
+const photoUri = (attachment: Extract<AssistantAttachment, { kind: 'photo' }>) => 'data:image/jpeg;base64,' + attachment.photo.base64;
+
+export function AssistantConversation({ visible, token, accountName, onClose, onRevoke, onAction, children }: {
+  visible: boolean; token: string; accountName?: string; onClose(): void; onRevoke(): void;
   onAction(action: AssistantChatReply, attachment: AssistantAttachment): boolean;
   children?: ReactNode;
 }) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
-  const [turns, setTurns] = useState<AssistantChatTurn[]>([]);
+  const [turns, setTurns] = useState<ConversationTurn[]>([]);
   const [draft, setDraft] = useState('');
   const [reply, setReply] = useState<AssistantChatReply | null>(null);
   const [attachment, setAttachment] = useState<AssistantAttachment | null>(null);
+  const [sentAttachment, setSentAttachment] = useState<{ turn: ConversationTurn; value: AssistantAttachment; used: boolean } | null>(null);
   const [showPicker, setShowPicker] = useState(false);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
@@ -71,27 +76,38 @@ export function AssistantConversation({ visible, token, onClose, onRevoke, onAct
     });
   };
 
+  const contextAttachment = attachment ?? (sentAttachment?.used ? null : sentAttachment?.value);
+  const canSend = !!draft.trim() || !!attachment;
+  const firstName = assistantFirstName(accountName);
   const send = () => {
     const text = draft.trim();
-    if (!text || operation.current) return;
+    if (!canSend || operation.current) return;
     Keyboard.dismiss();
     void run('Pensando…', async signal => {
-      const turn: AssistantChatTurn = { role: 'user', text };
+      const turn: ConversationTurn = {
+        role: 'user', text: text || (attachment?.kind === 'photo' ? 'Te envío esta foto.' : 'Te envío este archivo.'),
+        ...(attachment ? { attachmentLabel: attachmentLabel(attachment) } : {}),
+      };
       const history = [...turns, turn].slice(-24);
       setReply(null);
       const result = await requestOnline<AssistantChatReply>('/api/assistant/chat', {
-        method: 'POST', token, signal, timeoutMs: 26000,
-        body: { turns: history.slice(-9), attachment: attachment?.kind ?? null },
+        method: 'POST', token, signal, timeoutMs: contextAttachment?.kind === 'photo' ? 42000 : 26000,
+        body: {
+          turns: history.slice(-9).map(message => ({ role: message.role, text: message.text })),
+          attachment: contextAttachment?.kind ?? null,
+          ...(contextAttachment?.kind === 'photo' ? { photoBase64: contextAttachment.photo.base64 } : {}),
+        },
       });
       if (signal.aborted) return;
       setTurns([...history, { role: 'assistant', text: result.data.text }]);
       setReply(result.data);
+      if (attachment) { setSentAttachment({ turn, value: attachment, used: false }); setAttachment(null); }
       setDraft('');
     });
   };
 
-  const ready = !!attachment && (reply?.action === 'product' ? attachment.kind === 'photo'
-    : reply?.action === 'catalog' && attachment.kind !== 'photo');
+  const ready = !attachment && !!contextAttachment && (reply?.action === 'product' ? contextAttachment.kind === 'photo'
+    : reply?.action === 'catalog' && contextAttachment.kind !== 'photo');
 
   return <AppModal visible={visible} onRequestClose={() => { if (!operation.current) onClose(); }}>
     <KeyboardAvoidingView style={[styles.screen, { backgroundColor: colors.background, paddingTop: insets.top, paddingBottom: insets.bottom }]}
@@ -106,10 +122,13 @@ export function AssistantConversation({ visible, token, onClose, onRevoke, onAct
       <ScrollView ref={scroll} style={styles.thread} contentContainerStyle={styles.messages}
         keyboardShouldPersistTaps="handled" onContentSizeChange={() => scroll.current?.scrollToEnd({ animated: false })}>
         {!turns.length && <View style={[styles.bubble, { backgroundColor: colors.surface }]}>
-          <Text style={[styles.message, { color: colors.text }]}>Hola. Escribe qué necesitas. Puedes adjuntar una ficha técnica o un archivo para Mi catálogo.</Text>
+          <Text style={[styles.message, { color: colors.text }]}>{firstName ? 'Hola, ' + firstName + '.' : 'Hola.'} Escribe qué necesitas. Puedes adjuntar una ficha técnica o un archivo para Mi catálogo.</Text>
         </View>}
         {turns.map((turn, index) => <View key={index} style={[styles.bubble, turn.role === 'user' && styles.mine,
           { backgroundColor: turn.role === 'user' ? colors.primary : colors.surface }]}>
+          {sentAttachment?.turn === turn && sentAttachment.value.kind === 'photo' && <Image
+            source={{ uri: photoUri(sentAttachment.value) }} accessibilityLabel="Foto enviada" resizeMode="contain" style={styles.sentPhoto} />}
+          {turn.attachmentLabel && <Text style={[styles.label, { color: colors.onPrimary }]}>{turn.attachmentLabel}</Text>}
           <Text style={[styles.message, { color: turn.role === 'user' ? colors.onPrimary : colors.text }]}>{turn.text}</Text>
         </View>)}
         {reply?.action && reply.action !== 'none' && <View style={[styles.action, { borderColor: colors.border }]}>
@@ -119,12 +138,14 @@ export function AssistantConversation({ visible, token, onClose, onRevoke, onAct
           </Text>}
           {reply.exportPdf && <Text style={{ color: colors.muted }}>Generar PDF con el logo de la empresa.</Text>}
           {ready ? <PrimaryButton title="Continuar con esta tarea" disabled={!!busy} onPress={() => {
-            if (!operation.current && attachment && onAction(reply, attachment)) { setReply(null); setAttachment(null); }
-          }} /> : <Text style={{ color: colors.muted }}>{reply.action === 'product' ? 'Adjunta una foto de la ficha.' : 'Adjunta el PDF o Excel del proveedor.'}</Text>}
+            if (!operation.current && contextAttachment && onAction(reply, contextAttachment)) {
+              setReply(null); setSentAttachment(current => current ? { ...current, used: true } : null);
+            }
+          }} /> : <Text style={{ color: colors.muted }}>{attachment ? 'Envía el adjunto para que pueda revisarlo.' : reply.action === 'product' ? 'Adjunta y envía una foto del producto o su ficha.' : 'Adjunta y envía el PDF o Excel del proveedor.'}</Text>}
         </View>}
         {children}
         {busy === 'Pensando…' && <View style={[styles.bubble, styles.mine, { backgroundColor: colors.primary }]}>
-          <Text style={[styles.message, { color: colors.onPrimary }]}>{draft.trim()}</Text>
+          <Text style={[styles.message, { color: colors.onPrimary }]}>{draft.trim() || (attachment ? attachmentLabel(attachment) : '')}</Text>
         </View>}
         {!!busy && <View accessibilityLiveRegion="polite" style={styles.row}><ActivityIndicator color={colors.primary} /><Text style={{ color: colors.muted }}>{busy}</Text></View>}
         {!!error && <Text accessibilityRole="alert" style={{ color: colors.error }}>{error}</Text>}
@@ -137,8 +158,10 @@ export function AssistantConversation({ visible, token, onClose, onRevoke, onAct
             </Pressable>)}
         </View>}
         {attachment && <View style={styles.row}>
-          <Ionicons name={attachment.kind === 'photo' ? 'image-outline' : 'document-outline'} color={colors.primary} size={20} />
-          <Text numberOfLines={1} style={{ flex: 1, color: colors.text }}>{attachment.kind === 'photo' ? 'Foto de la ficha' : attachment.asset.name}</Text>
+          {attachment.kind === 'photo'
+            ? <Image source={{ uri: photoUri(attachment) }} accessibilityLabel="Foto lista para enviar" style={styles.thumbnail} resizeMode="cover" />
+            : <Ionicons name="document-outline" color={colors.primary} size={20} />}
+          <Text numberOfLines={1} style={{ flex: 1, color: colors.text }}>{attachmentLabel(attachment)}</Text>
           <Pressable accessibilityRole="button" accessibilityLabel="Quitar adjunto" disabled={!!busy} onPress={() => setAttachment(null)} style={styles.icon}>
             <Ionicons name="close" color={colors.muted} size={21} />
           </Pressable>
@@ -150,8 +173,8 @@ export function AssistantConversation({ visible, token, onClose, onRevoke, onAct
           <TextInput accessibilityLabel="Mensaje al asistente" placeholder="Escribe un mensaje" placeholderTextColor={colors.muted}
             multiline maxLength={1000} editable={!busy} value={draft} onChangeText={setDraft}
             style={[styles.input, { backgroundColor: colors.background, color: colors.text }]} />
-          <Pressable accessibilityRole="button" accessibilityLabel="Enviar mensaje" disabled={!!busy || !draft.trim()} onPress={send}
-            style={[styles.mark, { backgroundColor: colors.primary, opacity: busy || !draft.trim() ? 0.45 : 1 }]}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Enviar mensaje" disabled={!!busy || !canSend} onPress={send}
+            style={[styles.mark, { backgroundColor: colors.primary, opacity: busy || !canSend ? 0.45 : 1 }]}>
             <Ionicons name="send" size={19} color={colors.onPrimary} />
           </Pressable>
         </View>
@@ -170,6 +193,9 @@ const styles = StyleSheet.create({
   bubble: { alignSelf: 'flex-start', maxWidth: '90%', borderRadius: 18, paddingHorizontal: 14, paddingVertical: 10 },
   mine: { alignSelf: 'flex-end' },
   message: { fontFamily: 'Poppins', fontSize: 14, lineHeight: 21 },
+  thumbnail: { width: 44, height: 44, borderRadius: 8 },
+  sentPhoto: { width: 190, height: 138, borderRadius: 10, marginBottom: 7 },
+  label: { fontFamily: 'Poppins-SemiBold', fontSize: 12 },
   action: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, padding: 12, gap: 8 },
   composer: { padding: 10, gap: 6, borderTopWidth: StyleSheet.hairlineWidth },
   row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
