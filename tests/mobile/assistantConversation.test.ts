@@ -1,12 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { assistantFirstName } from '../../apps/api/src/contracts/assistantChat';
 
-test('una foto sola se puede enviar, pasa al hilo y sigue disponible en el siguiente mensaje', async () => {
+test('el asistente envía fotos y recupera el historial por cuenta con contexto corto', async t => {
   let cursor = 0;
+  let scope = 'company-1:user-1';
+  let id = 0;
+  const effects: (() => void)[] = [];
+  const deps: unknown[][] = [];
   const state: any[] = [];
   const requests: any[] = [];
   const photo = '/9j/2Q==';
@@ -19,7 +24,13 @@ test('una foto sola se puede enviar, pasa al hilo y sigue disponible en el sigui
         return [state[index], (value: any) => { state[index] = typeof value === 'function' ? value(state[index]) : value; }];
       },
       useRef(initial: unknown) { const index = cursor++; if (!(index in state)) state[index] = { current: initial }; return state[index]; },
-      useEffect() {},
+      useEffect(effect: () => void, values: unknown[]) {
+        const index = cursor++;
+        if (values.some((value, i) => value !== deps[index]?.[i]) || !deps[index]) {
+          deps[index] = values;
+          effects.push(effect);
+        }
+      },
     },
     'react/jsx-runtime': { jsx, jsxs: jsx },
     'react-native': Object.assign(Object.fromEntries(['View', 'Text', 'TextInput', 'Pressable', 'Image', 'ScrollView', 'ActivityIndicator', 'KeyboardAvoidingView'].map(name => [name, name])),
@@ -34,20 +45,43 @@ test('una foto sola se puede enviar, pasa al hilo y sigue disponible en el sigui
       requests.push(JSON.parse(JSON.stringify(options.body)));
       return { data: { text: 'Veo la foto, Ana.', action: 'product', pricing: null, exportPdf: false } };
     } },
-    '../supplierCatalog/ids': { createSupplierCatalogId: () => 'photo-1' }, './AppModal': { AppModal: 'AppModal' },
+    '../supplierCatalog/ids': { createSupplierCatalogId: () => String(++id) }, './AppModal': { AppModal: 'AppModal' },
     './PrimaryButton': { PrimaryButton: 'PrimaryButton' },
   };
-  const { outputText } = ts.transpileModule(readFileSync(new URL('../../apps/mobile/src/components/AssistantConversation.tsx', import.meta.url), 'utf8'),
-    { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } });
-  const exports: any = {};
-  runInNewContext(outputText, { exports, AbortController, require: (name: string) => { assert.ok(name in modules, name); return modules[name]; } });
+  const load = (path: string, imports: Record<string, unknown>): any => {
+    const { outputText } = ts.transpileModule(readFileSync(new URL(path, import.meta.url), 'utf8'),
+      { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } });
+    const exports = {};
+    runInNewContext(outputText, { exports, AbortController, require: (name: string) => { assert.ok(name in imports, name); return imports[name]; } });
+    return exports;
+  };
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  modules['../lib/assistantHistory'] = load('../../apps/mobile/src/lib/assistantHistory.ts', {
+    'expo-sqlite': { openDatabaseAsync: async () => ({
+      execAsync: async (sql: string) => sqlite.exec(sql),
+      runAsync: async (sql: string, ...args: string[]) => sqlite.prepare(sql).run(...args),
+      getFirstAsync: async (sql: string, ...args: string[]) => sqlite.prepare(sql).get(...args),
+    }) },
+  });
+  const exports = load('../../apps/mobile/src/components/AssistantConversation.tsx', modules);
   const render = () => {
     cursor = 0;
-    return exports.AssistantConversation({ visible: true, token: 'local', accountName: 'Ana Pérez' });
+    const tree = exports.AssistantConversation({ visible: true, token: 'local', historyScope: scope, accountName: 'Ana Pérez', onThreadChange() {} });
+    effects.splice(0).forEach(effect => effect());
+    return tree;
   };
   const nodes = (node: any): any[] => Array.isArray(node) ? node.flatMap(nodes) : node?.props ? [node, ...nodes(node.props.children)] : [];
   const find = (label: string) => nodes(render()).find(node => node.props.accessibilityLabel === label);
   const settle = () => new Promise(resolve => setImmediate(resolve));
+  const remount = async (newScope = scope) => {
+    state.length = 0;
+    deps.length = 0;
+    scope = newScope;
+    render();
+    await settle();
+  };
+  await remount();
   assert.match(JSON.stringify(render()), /Hola, Ana\./);
   assert.equal(find('Enviar mensaje').props.disabled, true);
   find('Adjuntar archivo o foto').props.onPress();
@@ -67,4 +101,35 @@ test('una foto sola se puede enviar, pasa al hilo y sigue disponible en el sigui
   await settle();
   assert.equal(requests[1].photoBase64, photo);
   assert.equal(requests[1].turns.at(-1)?.text, 'Esa es');
+
+  await remount();
+  assert.match(JSON.stringify(render()), /Veo la foto, Ana\./);
+  assert.equal(find('Foto enviada'), undefined);
+  assert.match(JSON.stringify(render()), /Foto del producto/);
+  for (const text of ['Sigue', 'Continúa', '¿Qué recuerdas?']) {
+    find('Mensaje al asistente').props.onChangeText(text);
+    find('Enviar mensaje').props.onPress();
+    await settle();
+  }
+  assert.equal(requests.at(-1).turns.length, 7);
+  assert.equal(requests.at(-1).photoBase64, undefined);
+  assert.equal(requests.at(-1).turns.at(-1).text, '¿Qué recuerdas?');
+
+  find('Historial de chats').props.onPress();
+  nodes(render()).find(node => node.props.title === 'Nuevo chat').props.onPress();
+  assert.match(JSON.stringify(render()), /Hola, Ana\./);
+  assert.doesNotMatch(JSON.stringify(render()), /¿Qué recuerdas\?/);
+  find('Mensaje al asistente').props.onChangeText('Busco otro producto');
+  find('Enviar mensaje').props.onPress();
+  await settle();
+  assert.equal(requests.at(-1).turns.length, 1);
+  find('Historial de chats').props.onPress();
+  nodes(render()).find(node => node.type === 'Pressable' && node.props.accessibilityState?.selected === false).props.onPress();
+  assert.match(JSON.stringify(render()), /¿Qué recuerdas\?/);
+  assert.doesNotMatch(JSON.stringify(render()), /Busco otro producto/);
+
+  await remount('company-1:user-2');
+  assert.doesNotMatch(JSON.stringify(render()), /¿Qué recuerdas\?/);
+  await remount('company-1:user-1');
+  assert.match(JSON.stringify(render()), /¿Qué recuerdas\?/);
 });

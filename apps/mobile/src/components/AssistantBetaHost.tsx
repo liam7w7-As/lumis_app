@@ -9,7 +9,7 @@ import { pickCatalogPhoto } from '../../../recepcion/src/lib/catalogPhoto';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../theme/ThemeContext';
 import { requestOnline, ApiError, type Product } from '../lib/api';
-import { IS_NOVALED } from '../lib/backend';
+import { API_URL, IS_NOVALED } from '../lib/backend';
 import { rememberAssistantProduct } from '../offline/runtime';
 import { useSupplierCatalog } from '../supplierCatalog/SupplierCatalogProvider';
 import { AssistantConversation, type AssistantAttachment, type AssistantPhoto } from './AssistantConversation';
@@ -30,10 +30,11 @@ export function AssistantBetaHost() {
   const { token, user } = useAuth();
   const path = usePathname();
   if (IS_NOVALED || !token || !user || path === '/login' || path === '/') return null;
-  return <AssistantAccess key={JSON.stringify([user.businessId, user.id, token])} token={token} />;
+  const historyScope = JSON.stringify([API_URL, user.businessId, user.id]);
+  return <AssistantAccess key={JSON.stringify([historyScope, token])} token={token} historyScope={historyScope} />;
 }
 
-function AssistantAccess({ token }: { token: string }) {
+function AssistantAccess({ token, historyScope }: { token: string; historyScope: string }) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const path = usePathname();
@@ -89,7 +90,8 @@ function AssistantAccess({ token }: { token: string }) {
       style={[styles.launcher, { right: insets.right + 16, bottom: insets.bottom + 16, backgroundColor: colors.primary }]}>
       <Ionicons name="chatbubble-ellipses-outline" size={23} color={colors.onPrimary} />
     </Pressable>
-    <AssistantConversation visible={view === 'chat'} token={token} accountName={user?.name} onClose={() => setView(null)} onRevoke={revoke}
+    <AssistantConversation visible={view === 'chat'} token={token} historyScope={historyScope} accountName={user?.name}
+      onClose={() => setView(null)} onRevoke={revoke} onThreadChange={() => { setActivity(''); setSavedCatalog(null); }}
       onAction={(reply, attachment) => {
         if (reply.action === 'product' && attachment.kind === 'photo') {
           setTaskAttachment(attachment);

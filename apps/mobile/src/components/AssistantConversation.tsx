@@ -4,9 +4,13 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as DocumentPicker from 'expo-document-picker';
 import { pickCatalogPhoto } from '../../../recepcion/src/lib/catalogPhoto';
-import { assistantFirstName, type AssistantChatReply, type AssistantChatTurn } from '../../../api/src/contracts/assistantChat';
+import { assistantFirstName, type AssistantChatReply } from '../../../api/src/contracts/assistantChat';
 import { useTheme } from '../theme/ThemeContext';
 import { ApiError, requestOnline } from '../lib/api';
+import {
+  ASSISTANT_CONTEXT_LIMIT, loadAssistantHistory, saveAssistantHistory, updateAssistantThread,
+  type AssistantHistory, type ConversationTurn,
+} from '../lib/assistantHistory';
 import { createSupplierCatalogId } from '../supplierCatalog/ids';
 import { AppModal } from './AppModal';
 import { PrimaryButton } from './PrimaryButton';
@@ -15,18 +19,20 @@ export type AssistantPhoto = { base64: string; scanId: string };
 export type AssistantAttachment = { kind: 'photo'; photo: AssistantPhoto }
   | { kind: 'pdf' | 'excel'; asset: DocumentPicker.DocumentPickerAsset };
 
-type ConversationTurn = AssistantChatTurn & { attachmentLabel?: string };
 const attachmentLabel = (attachment: AssistantAttachment) => attachment.kind === 'photo' ? 'Foto del producto' : attachment.asset.name;
 const photoUri = (attachment: Extract<AssistantAttachment, { kind: 'photo' }>) => 'data:image/jpeg;base64,' + attachment.photo.base64;
 
-export function AssistantConversation({ visible, token, accountName, onClose, onRevoke, onAction, children }: {
-  visible: boolean; token: string; accountName?: string; onClose(): void; onRevoke(): void;
+export function AssistantConversation({ visible, token, historyScope, accountName, onClose, onRevoke, onThreadChange, onAction, children }: {
+  visible: boolean; token: string; historyScope: string; accountName?: string; onClose(): void; onRevoke(): void; onThreadChange(): void;
   onAction(action: AssistantChatReply, attachment: AssistantAttachment): boolean;
   children?: ReactNode;
 }) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
-  const [turns, setTurns] = useState<ConversationTurn[]>([]);
+  const [history, setHistory] = useState<AssistantHistory | null>(null);
+  const [showHistory, setShowHistory] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
   const [draft, setDraft] = useState('');
   const [reply, setReply] = useState<AssistantChatReply | null>(null);
   const [attachment, setAttachment] = useState<AssistantAttachment | null>(null);
@@ -37,6 +43,36 @@ export function AssistantConversation({ visible, token, accountName, onClose, on
   const operation = useRef<AbortController | null>(null);
   const scroll = useRef<ScrollView>(null);
   useEffect(() => () => operation.current?.abort(), []);
+  useEffect(() => {
+    if (!visible || history || loadFailed) return;
+    let current = true;
+    void loadAssistantHistory(historyScope).then(
+      saved => { if (current) setHistory(saved); },
+      () => { if (current) setLoadFailed(true); },
+    );
+    return () => { current = false; };
+  }, [visible, history, historyScope, loadFailed]);
+
+  const activeThread = history?.threads.find(thread => thread.id === history.activeId);
+  const turns = activeThread?.turns ?? [];
+  const persist = (next: AssistantHistory) => {
+    setHistory(next);
+    void saveAssistantHistory(historyScope, next).then(() => setSaveFailed(false), () => setSaveFailed(true));
+  };
+  const selectThread = (id: string | null) => {
+    if (!history || operation.current) return;
+    setShowHistory(false);
+    if (id !== null && id === history.activeId) return;
+    Keyboard.dismiss();
+    setDraft('');
+    setReply(null);
+    setAttachment(null);
+    setSentAttachment(null);
+    setShowPicker(false);
+    setError('');
+    onThreadChange();
+    persist({ ...history, activeId: id });
+  };
 
   const run = async (label: string, task: (signal: AbortSignal) => Promise<void>) => {
     if (operation.current) return;
@@ -77,29 +113,30 @@ export function AssistantConversation({ visible, token, accountName, onClose, on
   };
 
   const contextAttachment = attachment ?? (sentAttachment?.used ? null : sentAttachment?.value);
-  const canSend = !!draft.trim() || !!attachment;
+  const canSend = !!history && (!!draft.trim() || !!attachment);
   const firstName = assistantFirstName(accountName);
   const send = () => {
     const text = draft.trim();
-    if (!canSend || operation.current) return;
+    if (!history || !canSend || operation.current) return;
     Keyboard.dismiss();
     void run('Pensando…', async signal => {
       const turn: ConversationTurn = {
         role: 'user', text: text || (attachment?.kind === 'photo' ? 'Te envío esta foto.' : 'Te envío este archivo.'),
         ...(attachment ? { attachmentLabel: attachmentLabel(attachment) } : {}),
       };
-      const history = [...turns, turn].slice(-24);
+      const messages = [...turns, turn];
       setReply(null);
       const result = await requestOnline<AssistantChatReply>('/api/assistant/chat', {
         method: 'POST', token, signal, timeoutMs: contextAttachment?.kind === 'photo' ? 42000 : 26000,
         body: {
-          turns: history.slice(-9).map(message => ({ role: message.role, text: message.text })),
+          turns: messages.slice(-ASSISTANT_CONTEXT_LIMIT).map(message => ({ role: message.role, text: message.text })),
           attachment: contextAttachment?.kind ?? null,
           ...(contextAttachment?.kind === 'photo' ? { photoBase64: contextAttachment.photo.base64 } : {}),
         },
       });
       if (signal.aborted) return;
-      setTurns([...history, { role: 'assistant', text: result.data.text }]);
+      persist(updateAssistantThread(history, activeThread?.id ?? createSupplierCatalogId(),
+        [...messages, { role: 'assistant', text: result.data.text }]));
       setReply(result.data);
       if (attachment) { setSentAttachment({ turn, value: attachment, used: false }); setAttachment(null); }
       setDraft('');
@@ -114,14 +151,30 @@ export function AssistantConversation({ visible, token, accountName, onClose, on
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
       <View style={[styles.header, { borderColor: colors.border }]}>
         <View style={[styles.mark, { backgroundColor: colors.primary + '18' }]}><Ionicons name="sparkles-outline" size={21} color={colors.primary} /></View>
-        <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>Asistente Lumis · Beta</Text>
+        <Text accessibilityRole="header" numberOfLines={1} style={[styles.title, { color: colors.text }]}>Asistente Lumis · Beta</Text>
+        <Pressable accessibilityRole="button" accessibilityLabel="Historial de chats" accessibilityState={{ expanded: showHistory }}
+          style={styles.icon} disabled={!!busy || !history} onPress={() => { Keyboard.dismiss(); setShowPicker(false); setShowHistory(value => !value); }}>
+          <Ionicons name="time-outline" size={23} color={showHistory ? colors.primary : colors.text} />
+        </Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel="Cerrar asistente" style={styles.icon} disabled={!!busy} onPress={onClose}>
           <Ionicons name="close" size={25} color={colors.text} />
         </Pressable>
       </View>
+      {showHistory && history ? <ScrollView style={styles.thread} contentContainerStyle={styles.messages} keyboardShouldPersistTaps="handled">
+        <PrimaryButton title="Nuevo chat" onPress={() => selectThread(null)} />
+        {history.threads.length ? history.threads.map(thread => <Pressable key={thread.id} accessibilityRole="button"
+          accessibilityState={{ selected: thread.id === history.activeId }} onPress={() => selectThread(thread.id)}
+          style={[styles.historyItem, { backgroundColor: colors.surface }]}>
+          <Ionicons name="chatbubble-outline" size={20} color={thread.id === history.activeId ? colors.primary : colors.muted} />
+          <Text numberOfLines={2} style={[styles.historyTitle, { color: colors.text }]}>{thread.title}</Text>
+          <Ionicons name="chevron-forward" size={18} color={colors.muted} />
+        </Pressable>) : <Text style={{ color: colors.muted }}>Todavía no hay chats guardados.</Text>}
+      </ScrollView> : <>
       <ScrollView ref={scroll} style={styles.thread} contentContainerStyle={styles.messages}
         keyboardShouldPersistTaps="handled" onContentSizeChange={() => scroll.current?.scrollToEnd({ animated: false })}>
-        {!turns.length && <View style={[styles.bubble, { backgroundColor: colors.surface }]}>
+        {!history && (loadFailed ? <PrimaryButton title="Reintentar cargar el historial" onPress={() => setLoadFailed(false)} />
+          : <ActivityIndicator accessibilityLabel="Cargando historial" color={colors.primary} />)}
+        {!!history && !turns.length && <View style={[styles.bubble, { backgroundColor: colors.surface }]}>
           <Text style={[styles.message, { color: colors.text }]}>{firstName ? 'Hola, ' + firstName + '.' : 'Hola.'} Escribe qué necesitas. Puedes adjuntar una ficha técnica o un archivo para Mi catálogo.</Text>
         </View>}
         {turns.map((turn, index) => <View key={index} style={[styles.bubble, turn.role === 'user' && styles.mine,
@@ -149,6 +202,10 @@ export function AssistantConversation({ visible, token, accountName, onClose, on
         </View>}
         {!!busy && <View accessibilityLiveRegion="polite" style={styles.row}><ActivityIndicator color={colors.primary} /><Text style={{ color: colors.muted }}>{busy}</Text></View>}
         {!!error && <Text accessibilityRole="alert" style={{ color: colors.error }}>{error}</Text>}
+        {saveFailed && history && <>
+          <Text accessibilityRole="alert" style={{ color: colors.error }}>No se pudo guardar el historial en este teléfono.</Text>
+          <PrimaryButton title="Reintentar guardar" onPress={() => persist(history)} />
+        </>}
       </ScrollView>
       <View style={[styles.composer, { borderColor: colors.border, backgroundColor: colors.surface }]}>
         {showPicker && <View style={styles.row}>
@@ -167,11 +224,11 @@ export function AssistantConversation({ visible, token, accountName, onClose, on
           </Pressable>
         </View>}
         <View style={styles.row}>
-          <Pressable accessibilityRole="button" accessibilityLabel="Adjuntar archivo o foto" disabled={!!busy} onPress={() => setShowPicker(value => !value)} style={styles.icon}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Adjuntar archivo o foto" disabled={!!busy || !history} onPress={() => setShowPicker(value => !value)} style={styles.icon}>
             <Ionicons name="attach-outline" size={26} color={colors.primary} />
           </Pressable>
           <TextInput accessibilityLabel="Mensaje al asistente" placeholder="Escribe un mensaje" placeholderTextColor={colors.muted}
-            multiline maxLength={1000} editable={!busy} value={draft} onChangeText={setDraft}
+            multiline maxLength={1000} editable={!busy && !!history} value={draft} onChangeText={setDraft}
             style={[styles.input, { backgroundColor: colors.background, color: colors.text }]} />
           <Pressable accessibilityRole="button" accessibilityLabel="Enviar mensaje" disabled={!!busy || !canSend} onPress={send}
             style={[styles.mark, { backgroundColor: colors.primary, opacity: busy || !canSend ? 0.45 : 1 }]}>
@@ -179,6 +236,7 @@ export function AssistantConversation({ visible, token, accountName, onClose, on
           </Pressable>
         </View>
       </View>
+      </>}
     </KeyboardAvoidingView>
   </AppModal>;
 }
@@ -199,6 +257,8 @@ const styles = StyleSheet.create({
   action: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, padding: 12, gap: 8 },
   composer: { padding: 10, gap: 6, borderTopWidth: StyleSheet.hairlineWidth },
   row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  historyItem: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderRadius: 14, minHeight: 52 },
+  historyTitle: { flex: 1, fontFamily: 'Poppins', fontSize: 14 },
   icon: { minWidth: 44, minHeight: 44, paddingHorizontal: 8, justifyContent: 'center', alignItems: 'center' },
   input: { flex: 1, minHeight: 44, maxHeight: 110, borderRadius: 14, paddingHorizontal: 12, paddingVertical: 10, fontFamily: 'Poppins', fontSize: 14 },
 });

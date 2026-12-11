@@ -4,10 +4,18 @@ import { assistantChatInput, readAssistantChat } from '../src/lib/assistantChat'
 
 test('el chat envía la imagen real y solo el primer nombre de la cuenta al lector', async t => {
   const originalKey = process.env.OPENAI_API_KEY;
+  const originalAssistantModel = process.env.OPENAI_ASSISTANT_MODEL;
+  const originalScanModel = process.env.OPENAI_SCAN_MODEL;
   process.env.OPENAI_API_KEY = 'mock-assistant-key';
+  delete process.env.OPENAI_ASSISTANT_MODEL;
+  process.env.OPENAI_SCAN_MODEL = 'gpt-4o-mini';
   t.after(() => {
     if (originalKey === undefined) delete process.env.OPENAI_API_KEY;
     else process.env.OPENAI_API_KEY = originalKey;
+    if (originalAssistantModel === undefined) delete process.env.OPENAI_ASSISTANT_MODEL;
+    else process.env.OPENAI_ASSISTANT_MODEL = originalAssistantModel;
+    if (originalScanModel === undefined) delete process.env.OPENAI_SCAN_MODEL;
+    else process.env.OPENAI_SCAN_MODEL = originalScanModel;
   });
   const photoBase64 = Buffer.from([255, 216, 255, 217]).toString('base64');
   const turns = [{ role: 'user', text: 'Agrega el producto de la foto.' }];
@@ -26,9 +34,13 @@ test('el chat envía la imagen real y solo el primer nombre de la cuenta al lect
   assert.deepEqual(JSON.parse(metadata.text), { firstName: 'Ana', turns, attachment: 'photo', photoIncluded: true });
   assert.deepEqual(image, { type: 'input_image', image_url: 'data:image/jpeg;base64,' + photoBase64, detail: 'high' });
   assert.equal(payloads[0].store, false);
+  assert.equal(payloads[0].model, 'gpt-6-luna');
+  assert.deepEqual(payloads[0].reasoning, { effort: 'none' });
 
   const link = assistantChatInput.parse({ turns: [{ role: 'user', text: 'https://ejemplo.test/foto.jpg' }], attachment: null });
+  process.env.OPENAI_ASSISTANT_MODEL = 'gpt-4o-mini';
   await readAssistantChat(link, true, 'Ana Pérez');
+  assert.equal(payloads[1].model, 'gpt-4o-mini');
   assert.equal(payloads[1].input[0].content.length, 1, 'Un enlace pegado nunca se descarga ni se envía como imagen.');
   assert.equal(JSON.parse(payloads[1].input[0].content[0].text).photoIncluded, false);
   assert.throws(() => assistantChatInput.parse({ turns, attachment: 'photo', photoBase64: 'dGV4dG8=' }), /Selecciona una imagen/);

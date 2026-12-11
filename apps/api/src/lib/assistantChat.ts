@@ -53,7 +53,7 @@ export type AssistantChatReader = (input: z.infer<typeof assistantChatInput>, ca
 export const readAssistantChat: AssistantChatReader = async ({ photo, attachment, turns }, canImport, accountName) => {
   const key = process.env.OPENAI_API_KEY?.trim();
   if (!key) throw new ApiError(503, 'El chat del asistente aún no está configurado.', 'ASSISTANT_UNAVAILABLE');
-  const model = process.env.OPENAI_SCAN_MODEL?.trim() || 'gpt-6-luna';
+  const model = process.env.OPENAI_ASSISTANT_MODEL?.trim() || 'gpt-6-luna';
   const unavailable = () => new ApiError(503, 'El asistente no pudo responder. Intenta de nuevo.', 'ASSISTANT_UNAVAILABLE');
   let response: Response;
   try {
