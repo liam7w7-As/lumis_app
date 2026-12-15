@@ -423,4 +423,37 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
   assert.equal(sheets.at(-1).attachedPhoto, photo);
   assert.match(JSON.stringify(render()), /Tarea completada/);
   assert.equal(shared.length, 1);
+
+  // A lookup is conversational context, not a manual checkbox selection. Keep
+  // the real article and its price when the next message is only a correction.
+  newChat();
+  const coffee = { id: 12, name: 'Café arábica', price: 180, unit: 'Bolsa', stock: 0, description: null,
+    codigoInterno: null, marca: null, procedencia: null };
+  let priceWrites = 0;
+  businessTools = { ...businessTools, workflows: false, prepare: async task => task.kind === 'find_products'
+    ? { message: 'Un artículo de cotizaciones y ventas.', products: [coffee] }
+    : { message: 'Revisa el precio del Café arábica.', write: { kind: 'change_prices', changes: [{ id: 12, previous: 180, price: 220 }] } },
+    confirm: async () => { priceWrites++; return { message: 'Precio actualizado.' }; } };
+  chatOverride = response({ kind: 'find_products', query: null });
+  find('Mensaje al asistente').props.onChangeText('Dame un listado de productos');
+  find('Enviar mensaje').props.onPress();
+  await settle();
+  chatOverride = response({ kind: 'change_prices', lines: [{ id: 12, query: null, value: 220 }] });
+  find('Mensaje al asistente').props.onChangeText('220bs');
+  find('Enviar mensaje').props.onPress();
+  await settle();
+  assert.equal(requests.at(-1).selectedProducts.length, 0);
+  assert.equal(requests.at(-1).memory.lastResult.source, 'articles');
+  assert.equal(requests.at(-1).memory.lastResult.status, 'found');
+  assert.deepEqual(requests.at(-1).memory.lastResult.products, [{ id: 12, name: 'Café arábica', price: 180 }]);
+  assert.equal(priceWrites, 0);
+  find('Mensaje al asistente').props.onChangeText('Es café arábica');
+  find('Enviar mensaje').props.onPress();
+  await settle();
+  assert.equal(requests.at(-1).memory.lastTask.lines[0].value, 220);
+  assert.equal(requests.at(-1).memory.lastResult.status, 'ready');
+  assert.equal(priceWrites, 0);
+  nodes(render()).find(node => node.props.title === 'Confirmar').props.onPress();
+  await settle();
+  assert.equal(priceWrites, 1);
 });

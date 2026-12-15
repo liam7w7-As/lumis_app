@@ -11,7 +11,7 @@ import { rememberAssistantProduct } from '../offline/runtime';
 import {
   ASSISTANT_CONTEXT_LIMIT, loadAssistantHistory, saveAssistantHistory, updateAssistantThread,
   setPendingAssistantWrite, setAssistantWorkflow, type AssistantHistory, type ConversationTurn, type PendingAssistantWrite,
-  assistantConversationMemory, syncAssistantHistory,
+  assistantConversationMemory, assistantBusinessMemory, syncAssistantHistory,
   type AssistantAppearance,
 } from '../lib/assistantHistory';
 import type { AssistantBusinessResult, AssistantDocument, AssistantReference, AssistantWrite } from '../lib/assistantBusiness';
@@ -309,7 +309,7 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
       const document = result.documents?.[0];
       const completed = updateAssistantThread(setPendingAssistantWrite(queued, activeThread.id), activeThread.id,
         [...turns, { role: 'assistant', text: result.message }], {
-          taskStatus: 'completed', selectedProducts: write.kind === 'change_prices' ? [] : selection,
+          taskStatus: 'completed', lastResult: undefined, selectedProducts: write.kind === 'change_prices' ? [] : selection,
           ...(activeThread.memory?.lastTask && document ? {
             lastTask: ['draft_quote', 'draft_sale', 'edit_quote', 'edit_sale', 'convert_quote'].includes(activeThread.memory.lastTask.kind)
               ? { kind: document.kind === 'quote' ? 'edit_quote' : 'edit_sale', reference: document.id }
@@ -368,6 +368,7 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
       const messages = [...turns, turn];
       setReply(null);
       setBusinessCompletion(null);
+      if (business && !business.result.write && !business.result.sheet) setBusiness(null);
       const result = await requestOnline<AssistantChatReply>('/api/assistant/chat', {
         method: 'POST', token, signal, timeoutMs: businessTools?.documentActions ? 68000 : contextAttachment?.kind === 'photo' ? 42000 : 26000,
         body: {
@@ -389,12 +390,15 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
       const id = activeThread?.id ?? createSupplierCatalogId();
       const transcript = [...messages, { role: 'assistant' as const, text: result.data.text }];
       let nextHistory = updateAssistantThread(history, id, transcript, result.data.cancelTask
-        ? { lastTask: undefined, taskStatus: 'cancelled', selectedProducts: [] }
-        : result.data.task ? { lastTask: result.data.task, taskStatus: 'review', selectedProducts: selection } : undefined);
+        ? { lastTask: undefined, lastResult: undefined, taskStatus: 'cancelled', selectedProducts: [] }
+        : result.data.task ? { lastTask: result.data.task, lastResult: undefined, taskStatus: 'review', selectedProducts: selection } : undefined);
       if (result.data.cancelTask || result.data.task || result.data.action !== 'none') {
         setBusiness(null); setProductReview(null);
         nextHistory = setAssistantWorkflow(nextHistory, id, businessTools?.workflows && !result.data.cancelTask ? createAssistantWorkflow(result.data.nextSteps) : undefined);
-        if (result.data.action === 'product') nextHistory = updateAssistantThread(nextHistory, id, transcript, { lastTask: undefined, taskStatus: 'review' });
+        if (result.data.action !== 'none') {
+          setSelection([]);
+          nextHistory = updateAssistantThread(nextHistory, id, transcript, { lastTask: undefined, lastResult: undefined, selectedProducts: [], taskStatus: 'review' });
+        }
       }
       persist(nextHistory);
       setReply(result.data);
@@ -419,7 +423,7 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
         setBusiness({ task, result: prepared, page: 1 });
         const context = [prepared.message, ...(prepared.products?.slice(0, 6).map(row => `#${row.id} ${row.name}`) ?? []),
           ...(businessTools.documentActions ? prepared.lines?.slice(0, 6) ?? [] : [])].join(' · ').slice(0, 350);
-        persist(updateAssistantThread(nextHistory, id, [...messages, { role: 'assistant', text: result.data.text, context }]));
+        persist(updateAssistantThread(nextHistory, id, [...messages, { role: 'assistant', text: result.data.text, context }], assistantBusinessMemory(task, prepared)));
       }
     });
   };

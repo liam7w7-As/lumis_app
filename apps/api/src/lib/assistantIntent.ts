@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { assistantTaskKinds } from '../contracts/assistantChat';
 
-const text = z.string().trim().min(1).max(150).nullable();
+// Structured output uses empty strings for unfiltered searches as well as null.
+// Normalize them instead of rejecting a valid request to list all articles.
+const text = z.string().trim().max(150).transform(value => value || null).nullable();
 const id = z.number().int().positive().safe().nullable();
 const number = z.number().min(0).max(9999999999.99).nullable();
 const short = (max: number) => z.string().trim().max(max).nullable().optional();
@@ -33,13 +35,14 @@ export const assistantTaskSchema = z.object({
 }).strict();
 
 const nullable = (type: string) => ({ type: [type, 'null'] });
+const searchTextOutput = { ...nullable('string'), maxLength: 150 };
 const taskProperties = {
-  kind: { type: 'string', enum: assistantTaskKinds }, query: nullable('string'), target: nullable('string'), client: nullable('string'),
+  kind: { type: 'string', enum: assistantTaskKinds }, query: searchTextOutput, target: searchTextOutput, client: searchTextOutput,
   reference: nullable('integer'), amount: nullable('number'), quantity: nullable('number'), unitCost: nullable('number'), date: nullable('string'),
   period: { type: ['string', 'null'], enum: ['hoy', 'semana', 'mes', null] }, pendingOnly: nullable('boolean'),
   lines: { type: ['array', 'null'], items: {
     type: 'object', additionalProperties: false, required: ['query', 'id', 'value'],
-    properties: { query: nullable('string'), id: nullable('integer'), value: nullable('number') },
+    properties: { query: searchTextOutput, id: nullable('integer'), value: nullable('number') },
   } },
 };
 export const assistantTaskOutput = { anyOf: [{ type: 'null' }, {

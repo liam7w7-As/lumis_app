@@ -12,6 +12,79 @@ test('el contrato del chat habilita tareas concretas y deja catálogos para admi
   assert.throws(() => validateAssistantReply({ ...envelope, task: { kind: 'run_sql' } }, true, true), /respuesta incompleta/);
 });
 
+test('listar todos los artículos admite filtros vacíos sin una respuesta incompleta', () => {
+  const reply = validateAssistantReply({ text: 'Estos son tus artículos.', action: 'none', mode: null, percent: null, exportPdf: false,
+    task: { kind: 'find_products', query: '  ', target: '', client: '' } }, true, true, true, true, true);
+  assert.deepEqual(reply.task, { kind: 'find_products', query: null, target: null, client: null });
+  const request = assistantChatInput.safeParse({ turns: [{ role: 'user', text: '220bs' }], attachment: null,
+    memory: { lastTask: { kind: 'change_prices', query: 'café arábica', amount: 220 },
+      lastResult: { kind: 'find_products', source: 'articles', query: 'café', status: 'found', message: 'Un artículo.',
+        products: [{ id: 12, name: 'Café arábica', price: 180 }] } } });
+  assert.equal(request.success, true);
+});
+
+test('el chat consulta artículos reales y conserva la búsqueda dentro de la respuesta estructurada', async t => {
+  const original = process.env.OPENAI_API_KEY;
+  process.env.OPENAI_API_KEY = 'mock-assistant-key';
+  t.after(() => { if (original === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = original; });
+  const payloads: any[] = [], searches: any[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
+    const payload = JSON.parse(String(options.body));
+    payloads.push(payload);
+    if (payloads.length === 1) return Response.json({ status: 'completed', output: [{ type: 'function_call', call_id: 'call_articles',
+      name: 'search_articles', arguments: JSON.stringify({ query: 'café', ids: [], page: 1 }) }] });
+    return Response.json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text',
+      text: JSON.stringify({ text: 'Revisa el precio de Café arábica.', action: 'none', mode: null, percent: null, exportPdf: false,
+        task: { kind: 'change_prices', lines: [{ query: null, id: 12, value: 220 }] } }) }] }] });
+  });
+  const raw = await readAssistantChat(assistantChatInput.parse({ attachment: null, businessTools: true, documentTools: true,
+    turns: [{ role: 'user', text: '220bs' }, { role: 'assistant', text: '¿El café de especialidad?' }, { role: 'user', text: 'Es café arábica' }] }), true, 'Augusto', {
+    searchArticles: async input => {
+      searches.push(input);
+      return { source: 'articles', total: 1, page: 1, pageSize: 10, products: [{ id: 12, name: 'Café arábica', price: 180,
+        unit: 'Bolsa', stock: 5, description: 'Artículo para cotizar', codigoInterno: null, marca: null, procedencia: null }] };
+    },
+  });
+  assert.equal(payloads.length, 2);
+  assert.deepEqual(searches, [{ query: 'café', ids: [], page: 1 }]);
+  assert.deepEqual(payloads[0].tools.map((tool: any) => tool.name), ['search_articles']);
+  assert.equal(payloads[0].parallel_tool_calls, false);
+  assert.equal(payloads[0].tools[0].strict, true);
+  assert.equal(payloads[1].store, false);
+  const observed = JSON.parse(payloads[1].input.at(-1).output);
+  assert.equal(payloads[1].input.at(-1).call_id, 'call_articles');
+  assert.equal(observed.source, 'articles');
+  assert.equal(observed.products[0].name, 'Café arábica');
+  assert.equal(observed.products[0].price, 180);
+  assert.equal(observed.products[0].stock, undefined);
+  assert.deepEqual(validateAssistantReply(raw, true, true, true).task?.lines, [{ query: null, id: 12, value: 220 }]);
+});
+
+test('las consultas del modelo están acotadas y no aceptan herramientas de escritura ni otra empresa', async t => {
+  const original = process.env.OPENAI_API_KEY;
+  process.env.OPENAI_API_KEY = 'mock-assistant-key';
+  t.after(() => { if (original === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = original; });
+  let calls = 0, round = 0, name = 'search_articles';
+  let args: any = { query: '', ids: [], page: 1, businessId: 99 };
+  const payloads: any[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
+    payloads.push(JSON.parse(String(options.body)));
+    return Response.json({ status: 'completed', output: [{ type: 'function_call', name, call_id: 'call_' + ++round, arguments: JSON.stringify(args) }] });
+  });
+  const input = assistantChatInput.parse({ attachment: null, businessTools: true, turns: [{ role: 'user', text: 'Lista mis artículos' }] });
+  const tools = { searchArticles: async () => { calls++; return { source: 'articles' as const, total: 0, page: 1, pageSize: 10, products: [] }; } };
+  await assert.rejects(readAssistantChat(input, true, 'Ana', tools), /no pudo responder/);
+  assert.equal(calls, 0);
+  name = 'update_prices'; args = { query: '', ids: [], page: 1 };
+  await assert.rejects(readAssistantChat(input, true, 'Ana', tools), /no pudo responder/);
+  assert.equal(calls, 0);
+  name = 'search_articles'; payloads.length = 0;
+  await assert.rejects(readAssistantChat(input, true, 'Ana', tools), /no pudo responder/);
+  assert.equal(calls, 2);
+  assert.equal(payloads.length, 3);
+  assert.equal(payloads.at(-1).tool_choice, 'none');
+});
+
 test('la memoria del chat está acotada y no admite acciones ni adjuntos guardados', () => {
   const base = { attachment: null, turns: [{ role: 'user', text: 'Cambia la cantidad a tres.' }] };
   assert.equal(assistantChatInput.safeParse({ ...base, memory: { summary: 'Cotización para UMSA',

@@ -6,6 +6,7 @@ import test from 'node:test';
 import type { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import type { ReceptionSheet, ReceptionSheetReader } from '../src/lib/recepcionVision';
 import type { QuoteImageReader } from '../src/lib/quoteVision';
+import type { AssistantChatTools } from '../src/lib/assistantArticleSearch';
 
 const sheet = (name = 'Ficha revisada'): ReceptionSheet => ({
   name, subtitle: null, description: 'Datos visibles', category: null, finishes: [], sizes: [], tones: [],
@@ -55,11 +56,13 @@ test('el escaneo de Recepción integrada comparte cupos, reservas y sesiones con
   const { ApiError } = await import('../src/middlewares/errorHandler');
   const { createApp } = await import('../src/app');
   let receptionReads = 0, quoteReads = 0, chatReads = 0;
+  let chatTools: AssistantChatTools | undefined;
   let receptionReader: ReceptionSheetReader = async () => sheet();
   let quoteReader: QuoteImageReader = async () => [{ name: 'Artículo', quantity: 1, unit: null, unitPrice: 0, codigoInterno: null }];
   const server = createApp({
     receptionSheetReader: async image => { receptionReads++; return receptionReader(image); },
-    assistantChatReader: async (input, _canImport, accountName) => {
+    assistantChatReader: async (input, _canImport, accountName, tools) => {
+      chatTools = tools;
       chatReads++;
       if (input.businessTools) return { text: 'Voy a buscar focos.', action: 'none', mode: null, percent: null, exportPdf: false,
         task: { kind: 'find_products', query: 'foco' } };
@@ -377,12 +380,18 @@ test('el escaneo de Recepción integrada comparte cupos, reservas y sesiones con
       turns: [{ role: 'user', text: 'Muéstrame los focos' }], attachment: null, businessTools: true,
     });
     assert.deepEqual(intent.task, { kind: 'find_products', query: 'foco' });
+    const liveArticles = chatTools!;
+    assert.ok(liveArticles);
     const insertProduct = async (businessId: number, userId: number, name: string, description: string) =>
       (await db.execute<ResultSetHeader>('INSERT INTO products (business_id,user_id,name,description,price,stock,unit) VALUES (?,?,?,?,12,0,?)',
         [businessId, userId, name, description, 'Unidad']))[0].insertId;
     const first = await insertProduct(businessA, admin.id, 'Foco cálido', 'LED 12 W');
     const second = await insertProduct(businessA, admin.id, 'Foco frío', 'LED 18 W');
     const foreign = await insertProduct(businessB, other.id, 'Foco privado', 'LED 12 W');
+    const observed = await liveArticles.searchArticles({ query: 'foco', ids: [], page: 1 });
+    assert.equal(observed.source, 'articles');
+    assert.deepEqual(observed.products.map(product => product.id).sort((a, b) => a - b), [first, second]);
+    assert.equal((await liveArticles.searchArticles({ query: '', ids: [foreign], page: 1 })).total, 0);
     const found = await call(tasks + '/products?search=foco%20LED%2012', admin.token);
     assert.deepEqual(found.products.map((product: RowDataPacket) => product.id), [first]);
     assert.equal((await call(tasks + '/products?search=%25', admin.token)).total, 0);
@@ -435,6 +444,8 @@ test('el escaneo de Recepción integrada comparte cupos, reservas y sesiones con
       (business_id,id,category_id,name,subtitle,description,finishes,sizes,tones,sale_price,photo,photo_version)
       VALUES (?,?,?,?,'','','[]','[]','[]',18,?,?)`,
     [businessA, receptionProduct, categoryId, 'Foco de Recepción', Buffer.from([255, 216, 255, 224, 255, 217]), randomUUID()]);
+    assert.equal((await liveArticles.searchArticles({ query: 'Foco de Recepción', ids: [], page: 1 })).total, 0,
+      'Los artículos del chat no mezclan los productos independientes de Recepción.');
     const lot = { id: lotId, kind: 'add-lot', lot: { id: randomUUID(), productId: receptionProduct, supplierId, receivedOn: '2026-12-11', quantity: 2, unitCost: 10, unit: 'Unidad' },
       supplier: { id: supplierId, name: 'Proveedor', phone: '', nit: '', address: '', contact: '' } };
     await confirm(prefix + '/catalog/sync', 'receive_lot', lotId, lot, 200);
@@ -443,6 +454,7 @@ test('el escaneo de Recepción integrada comparte cupos, reservas y sesiones con
     assert.deepEqual(audit.map(row => row.task), ['add_payment', 'change_prices', 'delivery', 'draft_quote', 'receive_lot']);
     assert.ok(audit.every(row => row.user_id === admin.id));
     await db.execute('UPDATE users SET assistant_beta=0 WHERE id=?', [admin.id]);
+    await assert.rejects(liveArticles.searchArticles({ query: '', ids: [], page: 1 }), /beta|asistente/i);
     await confirm(route, 'add_payment', paymentId, { monto: 25 }, 403);
   });
 

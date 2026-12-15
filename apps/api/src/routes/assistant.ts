@@ -11,6 +11,7 @@ import { authenticateUser, type AuthRequest } from '../middlewares/requireAuth';
 import { createReceptionModuleScanRouter } from './receptionModuleScan';
 import { assistantBusinessRouter } from './assistantBusiness';
 import { assistantHistoryRouter } from './assistantHistory';
+import { searchAssistantArticles } from '../lib/assistantArticleSearch';
 
 const productColumns = 'id,name,price,description,stock,unit,codigo_interno AS codigoInterno,marca,procedencia';
 
@@ -52,7 +53,12 @@ export function createAssistantRouter(reader?: ReceptionSheetReader, chat: Assis
       usage.running = true;
       usage.count++;
       const canImport = req.role === 'admin';
-      const reply = await chat(input, canImport, account.name);
+      const reply = await chat(input, canImport, account.name, input.businessTools ? {
+        searchArticles: async search => {
+          await assertAssistantBeta(userId!, businessId!);
+          return searchAssistantArticles(businessId!, search, 10);
+        },
+      } : undefined);
       await assertAssistantBeta(userId!, businessId!);
       res.json(validateAssistantReply(reply, canImport, input.businessTools, input.documentTools, input.productSheets, input.workflows));
     } catch (error) { next(error); }

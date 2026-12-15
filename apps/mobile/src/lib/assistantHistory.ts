@@ -1,5 +1,5 @@
 import { openDatabaseAsync } from 'expo-sqlite';
-import type { AssistantChatTurn } from '../../../api/src/contracts/assistantChat';
+import type { AssistantChatTurn, AssistantTask } from '../../../api/src/contracts/assistantChat';
 import type { AssistantBusinessResult, AssistantWrite } from './assistantBusiness';
 import { ASSISTANT_HISTORY_LIMIT, ASSISTANT_TURN_LIMIT, ASSISTANT_MEMORY_LIMIT, type AssistantMemory,
   type AssistantConversationContent, type AssistantRemoteThread, type AssistantHistoryWrite, type AssistantHistoryResponse,
@@ -78,6 +78,16 @@ export function assistantConversationMemory(thread: AssistantThread | undefined,
   // Bounded extracts of older turns; no extra model call, attachments or cross-chat memory.
   const summary = [thread?.memory?.summary, excerpt(messages.slice(0, -ASSISTANT_CONTEXT_LIMIT))].filter(Boolean).join('\n').slice(-ASSISTANT_MEMORY_LIMIT);
   return { ...thread?.memory, ...(summary ? { summary } : {}) };
+}
+
+export function assistantBusinessMemory(task: AssistantTask, result: AssistantBusinessResult): Partial<AssistantMemory> {
+  if (task.kind !== 'find_products' && task.kind !== 'change_prices') return { lastResult: undefined };
+  return { lastResult: {
+    kind: task.kind, source: 'articles', query: task.query ?? null,
+    status: result.write ? 'ready' : result.products?.length ? 'found' : result.products ? 'empty' : 'needs_input',
+    message: result.message.slice(0, 350),
+    products: (result.products ?? []).slice(0, 8).map(({ id, name, price }) => ({ id, name: name.slice(0, 150), price })),
+  } };
 }
 
 export function updateAssistantThread(history: AssistantHistory, id: string, turns: ConversationTurn[], memory?: Partial<AssistantMemory>): AssistantHistory {

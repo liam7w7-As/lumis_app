@@ -8,6 +8,11 @@ export type AssistantMemory = {
   lastTask?: AssistantTask;
   taskStatus?: 'review' | 'completed' | 'cancelled';
   selectedProducts?: { id: number; name: string }[];
+  lastResult?: {
+    kind: 'find_products' | 'change_prices'; source: 'articles'; query: string | null;
+    status: 'found' | 'empty' | 'needs_input' | 'ready'; message: string;
+    products: { id: number; name: string; price: number }[];
+  };
 };
 export type AssistantStoredTurn = AssistantChatTurn & { attachmentLabel?: string; context?: string };
 export type AssistantConversationContent = {

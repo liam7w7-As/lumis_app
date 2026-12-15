@@ -7,6 +7,12 @@ export const assistantMemorySchema = z.object({
   lastTask: assistantTaskSchema.optional(),
   taskStatus: z.enum(['review', 'completed', 'cancelled']).optional(),
   selectedProducts: z.array(z.object({ id: z.number().int().positive().safe(), name: z.string().max(150) }).strict()).max(16).optional(),
+  lastResult: z.object({
+    kind: z.enum(['find_products', 'change_prices']), source: z.literal('articles'), query: z.string().max(150).nullable(),
+    status: z.enum(['found', 'empty', 'needs_input', 'ready']), message: z.string().max(350),
+    products: z.array(z.object({ id: z.number().int().positive().safe(), name: z.string().max(150),
+      price: z.number().finite().min(0).max(9999999999.99) }).strict()).max(8),
+  }).strict().optional(),
 }).strict();
 
 export const assistantHistoryWriteSchema = z.object({

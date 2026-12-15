@@ -9,6 +9,7 @@ import { assertWritable } from '../lib/licenses';
 import { ApiError, conflict, notFound } from '../middlewares/errorHandler';
 import type { AuthRequest } from '../middlewares/requireAuth';
 import { assistantProductSheetRouter } from './assistantProductSheet';
+import { searchAssistantArticles } from '../lib/assistantArticleSearch';
 
 const id = z.number().int().positive().safe();
 const search = z.string().trim().max(150).default('');
@@ -44,17 +45,7 @@ assistantBusinessRouter.get('/products', async (req: AuthRequest, res, next) => 
   try {
     const input = z.object({ search, page, ids: z.string().regex(/^\d+(,\d+)*$/)
       .transform(value => value.split(',').map(Number)).pipe(z.array(id).max(16)).optional() }).strict().parse(req.query);
-    const terms = input.search.split(/\s+/).filter(Boolean).slice(0, 8);
-    const filters = [req.businessId, ...terms.map(literal), ...(input.ids ?? [])];
-    const fields = "CONCAT_WS(' ',name,description,codigo_interno,marca,procedencia,unit) COLLATE utf8mb4_unicode_ci";
-    const where = 'business_id=?' + terms.map(() => ` AND ${fields} LIKE ? ESCAPE '!'`).join('') +
-      (input.ids ? ' AND id IN (' + placeholders(input.ids.length) + ')' : '');
-    const [[counts], [rows]] = await Promise.all([
-      pool.query<RowDataPacket[]>('SELECT COUNT(*) AS total FROM products WHERE ' + where, filters),
-      pool.query<RowDataPacket[]>('SELECT ' + productFields + ' FROM products WHERE ' + where + ' ORDER BY name,id LIMIT ? OFFSET ?',
-        [...filters, pageSize, (input.page - 1) * pageSize]),
-    ]);
-    res.json({ products: rows.map(productOutput), total: Number(counts[0].total), pageSize });
+    res.json(await searchAssistantArticles(req.businessId!, { query: input.search, ids: input.ids ?? [], page: input.page }));
   } catch (error) { next(error); }
 });
 

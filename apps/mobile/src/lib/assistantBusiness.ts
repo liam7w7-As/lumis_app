@@ -108,17 +108,23 @@ export async function prepareAssistantBusinessTask(task: AssistantTask, options:
       return prepareAssistantDocumentTask(task, { read, findProduct, money: format, page });
     case 'find_products': {
       const result = await products(task.query);
-      return { message: result.total ? `${result.total} productos encontrados · página ${page}.` : 'No encontré productos con esa búsqueda.',
+      return { message: result.total ? `${result.total} ${result.total === 1 ? 'artículo encontrado' : 'artículos encontrados'} en Artículos de cotizaciones y ventas · página ${page}.`
+        : task.query ? 'No encontré coincidencias en Artículos de cotizaciones y ventas. Prueba con parte del nombre o su código.'
+          : 'Todavía no hay artículos registrados para cotizaciones y ventas.',
         products: result.products, more: page * result.pageSize < result.total };
     }
     case 'change_prices': {
       if (!admin) return { message: 'Solo el administrador puede cambiar precios.' };
       const explicit = (task.lines ?? []).filter(line => line.id || line.query);
-      const targets = explicit.length ? explicit : selected.map(row => ({ id: row.id, query: null, value: task.amount ?? null }));
+      let targets = explicit.length ? explicit : selected.map(row => ({ id: row.id, query: null, value: task.amount ?? null }));
       if (!targets.length) {
         if (!task.query) return { message: 'Busca y selecciona los productos o indícame sus nombres o números.' };
         const found = await products(task.query);
-        return { message: found.total ? 'Selecciona los productos que quieres cambiar y dime qué precio tendrá cada uno.' : 'No encontré productos para esa búsqueda.',
+        const exact = found.products.filter(row => key(row.name) === key(task.query!) || !!row.codigoInterno && key(row.codigoInterno) === key(task.query!));
+        if (found.total <= found.pageSize && exact.length === 1 && validMoney(task.amount)) {
+          targets = [{ id: exact[0].id, query: null, value: task.amount }];
+        } else return { message: found.total ? 'Estos son los artículos de cotizaciones y ventas que coinciden. Indica cuál quieres cambiar y su nuevo precio.'
+          : 'No encontré coincidencias en Artículos de cotizaciones y ventas. Dime parte del nombre o su código.',
           products: found.products, more: page * found.pageSize < found.total };
       }
       const changes: PriceChange[] = [];

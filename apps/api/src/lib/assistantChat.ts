@@ -7,6 +7,7 @@ import { assistantTaskInstructions, assistantTaskOutput, assistantTaskSchema, as
   assistantProductSheetInstructions, assistantProductSheetTaskOutput } from './assistantIntent';
 import { assistantMemorySchema } from './assistantHistory';
 import { assistantNextStepsSchema, assistantNextStepsOutput, assistantWorkflowInstructions, assistantWorkflowSchema } from './assistantWorkflow';
+import { assistantArticleSearchInput, assistantArticleSearchTool, assistantArticleSearchInstructions, type AssistantChatTools } from './assistantArticleSearch';
 
 export const assistantChatInput = z.object({
   turns: z.array(z.object({ role: z.enum(['user', 'assistant']), text: z.string().trim().min(1).max(1000) }).strict())
@@ -78,21 +79,17 @@ export function validateAssistantReply(raw: unknown, canImport: boolean, busines
   return { text: value.text, action: value.action, exportPdf: value.action === 'catalog' && value.exportPdf, pricing: null, ...task, ...nextSteps };
 }
 
-export type AssistantChatReader = (input: z.infer<typeof assistantChatInput>, canImport: boolean, accountName: string) => Promise<unknown>;
+export type AssistantChatReader = (input: z.infer<typeof assistantChatInput>, canImport: boolean, accountName: string, tools?: AssistantChatTools) => Promise<unknown>;
 
 export const readAssistantChat: AssistantChatReader = async ({ photo, attachment, turns, businessTools, documentTools, productSheets, workflows: requestedWorkflows, workflowContext,
-  availableSheetPhoto, selectedProducts, memory }, canImport, accountName) => {
+  availableSheetPhoto, selectedProducts, memory }, canImport, accountName, tools) => {
   const key = process.env.OPENAI_API_KEY?.trim();
   if (!key) throw new ApiError(503, 'El chat del asistente aún no está configurado.', 'ASSISTANT_UNAVAILABLE');
   const model = process.env.OPENAI_ASSISTANT_MODEL?.trim() || 'gpt-6-luna';
   const unavailable = () => new ApiError(503, 'El asistente no pudo responder. Intenta de nuevo.', 'ASSISTANT_UNAVAILABLE');
   const workflows = requestedWorkflows && businessTools && documentTools && productSheets;
-  let response: Response;
-  try {
-    response = await fetch('https://api.openai.com/v1/responses', {
-      method: 'POST', signal: AbortSignal.timeout(documentTools ? 60000 : photo ? 35000 : 20000),
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
-      body: JSON.stringify({
+  const liveArticles = businessTools && tools;
+  const request: { input: unknown[]; [key: string]: unknown } = {
         model, store: false, max_output_tokens: workflows ? 6500 : businessTools && documentTools ? 3200 : businessTools ? 950 : 500,
         ...(/^gpt-6-luna(?:-|$)/.test(model) ? { reasoning: { effort: 'none' } } : {}),
         instructions: 'Responde en español y como asistente de Lumis. Puedes conversar y orientar sobre estas funciones: registrar productos comerciales desde una foto de ficha técnica e importar catálogos de proveedores desde PDF o Excel, con recargo sobre costo o margen opcional y PDF con el logo. ' +
@@ -104,7 +101,9 @@ export const readAssistantChat: AssistantChatReader = async ({ photo, attachment
           'Para el catálogo, devuelve percent y mode solo si la instrucción o su contexto indican un porcentaje y se entiende si es recargo sobre costo (markup) o margen sobre venta (margin). Si el usuario pide aplicar precios y el porcentaje o la base es ambigua, pregunta y usa none. Nunca deduzcas porcentajes ni cambies precios por tu cuenta. ' +
           (canImport ? '' : 'Esta cuenta no es administradora. Para solicitudes de Mi catálogo explica el permiso y usa none. ') +
           (businessTools ? assistantTaskInstructions + (documentTools ? assistantDocumentTaskInstructions : '') + (productSheets ? assistantProductSheetInstructions : '') + (workflows ? assistantWorkflowInstructions : '')
-            : 'No puedes crear, consultar ni editar cotizaciones, ventas o inventario desde este chat.'),
+            : 'No puedes crear, consultar ni editar cotizaciones, ventas o inventario desde este chat.') +
+          (liveArticles ? assistantArticleSearchInstructions : ''),
+        ...(liveArticles ? { tools: [assistantArticleSearchTool], parallel_tool_calls: false } : {}),
         input: [{ role: 'user', content: [
           { type: 'input_text', text: JSON.stringify({ firstName: assistantFirstName(accountName), turns, attachment, photoIncluded: !!photo,
             ...(memory ? { memory } : {}),
@@ -116,18 +115,46 @@ export const readAssistantChat: AssistantChatReader = async ({ photo, attachment
         ] }],
         text: { format: { type: 'json_schema', name: 'lumis_chat_reply', strict: true, schema: {
           type: 'object', additionalProperties: false, required: ['text', 'action', 'exportPdf', 'mode', 'percent', ...(businessTools ? ['task'] : []), ...(documentTools ? ['cancelTask'] : []), ...(workflows ? ['nextSteps'] : [])],
-          properties: { text: { type: 'string' }, action: { type: 'string', enum: ['none', 'product', 'catalog'] },
+          properties: { text: { type: 'string', minLength: 1, maxLength: 1000 }, action: { type: 'string', enum: ['none', 'product', 'catalog'] },
             exportPdf: { type: 'boolean' }, mode: { type: ['string', 'null'], enum: ['markup', 'margin', null] }, percent: { type: ['number', 'null'] },
             ...(businessTools ? { task: productSheets ? assistantProductSheetTaskOutput : documentTools ? assistantDocumentTaskOutput : assistantTaskOutput } : {}),
             ...(documentTools ? { cancelTask: { type: 'boolean' } } : {}),
             ...(workflows ? { nextSteps: assistantNextStepsOutput } : {}) },
         } } },
-      }),
-    });
-  } catch { throw unavailable(); }
-  if (!response.ok) throw unavailable();
-  const body = await response.json().catch(() => null) as { status?: string; output?: { content?: { type: string; text?: string }[] }[] } | null;
-  const text = body?.output?.flatMap(item => item.content ?? []).filter(item => item.type === 'output_text').map(item => item.text).join('');
-  if (body?.status !== 'completed' || !text) throw unavailable();
-  try { return JSON.parse(text) as unknown; } catch { throw unavailable(); }
+  };
+  // One deadline and at most two read-only lookups per message. Never expose a
+  // write tool, SQL, business IDs or credentials to the model.
+  const signal = AbortSignal.timeout(documentTools ? 60000 : photo ? 35000 : 20000);
+  for (let round = 0; round <= 2; round++) {
+    let response: Response;
+    try {
+      response = await fetch('https://api.openai.com/v1/responses', {
+        method: 'POST', signal,
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+        body: JSON.stringify({ ...request, ...(liveArticles && round === 2 ? { tool_choice: 'none' } : {}) }),
+      });
+    } catch { throw unavailable(); }
+    if (!response.ok) throw unavailable();
+    type Item = { type?: string; name?: string; call_id?: string; arguments?: string; content?: { type: string; text?: string }[] };
+    const body = await response.json().catch(() => null) as { status?: string; output?: Item[] } | null;
+    if (body?.status !== 'completed' || !Array.isArray(body.output)) throw unavailable();
+    const calls = body.output.filter(item => item.type === 'function_call');
+    if (!calls.length) {
+      const text = body.output.flatMap(item => item.content ?? []).filter(item => item.type === 'output_text').map(item => item.text).join('');
+      try { return JSON.parse(text) as unknown; } catch { throw unavailable(); }
+    }
+    if (!liveArticles || round === 2 || calls.length !== 1) throw unavailable();
+    const call = calls[0];
+    if (call.name !== 'search_articles' || !call.call_id || call.call_id.length > 128 || !call.arguments || call.arguments.length > 2000) throw unavailable();
+    let args;
+    try { args = assistantArticleSearchInput.parse(JSON.parse(call.arguments)); } catch { throw unavailable(); }
+    const found = await liveArticles.searchArticles(args);
+    if (signal.aborted) throw unavailable();
+    request.input.push(...body.output, { type: 'function_call_output', call_id: call.call_id, output: JSON.stringify({
+      source: 'articles', total: found.total, page: found.page, pageSize: found.pageSize,
+      products: found.products.map(({ id, name, price, unit, description, codigoInterno, marca, procedencia }) =>
+        ({ id, name, price, unit, description: description?.slice(0, 250) ?? null, codigoInterno, marca, procedencia })),
+    }) });
+  }
+  throw unavailable();
 };

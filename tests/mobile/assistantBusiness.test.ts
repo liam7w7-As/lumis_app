@@ -40,6 +40,19 @@ test('el asistente prepara precios para productos elegidos y cotizaciones con da
   assert.equal((await run({ kind: 'draft_quote', client: 'David', lines: [{ id: 11, query: null, value: 3.001 }] })).write, undefined);
 });
 
+test('un nombre exacto y su precio preparan la revisión sin selección extra ni mezclar módulos', async () => {
+  const options = { read, selected: [], admin: true, money: (value: number) => 'Bs. ' + value,
+    catalog: { suppliers: [], catalogs: [], items: [] }, createId: () => 'test-id' };
+  const before = calls.length;
+  const change = await prepareAssistantBusinessTask({ kind: 'change_prices', query: 'Foco cálido', amount: 220 }, options);
+  assert.deepEqual(change.write, { kind: 'change_prices', changes: [{ id: 11, previous: 12, price: 220 }] });
+  assert.ok(calls.slice(before).every(path => path.startsWith('/api/assistant/tasks/products')));
+  assert.equal((await prepareAssistantBusinessTask({ kind: 'change_prices', query: 'Café arábica', amount: 220 }, options)).write, undefined,
+    'Tener un único artículo no autoriza cambiarlo cuando el nombre no coincide.');
+  assert.equal((await prepareAssistantBusinessTask({ kind: 'change_prices', query: 'Foco cálido' }, options)).write, undefined);
+  assert.equal((await prepareAssistantBusinessTask({ kind: 'change_prices', query: 'Foco cálido', amount: 0 }, options)).write?.kind, 'change_prices');
+});
+
 test('los abonos y entregas conservan la versión confirmada, y el PPP se calcula con los lotes', async () => {
   const payment = await run({ kind: 'add_payment', reference: 23, amount: 25 });
   assert.deepEqual(payment.write, { kind: 'add_payment', id: 23, monto: 25, version: 'a'.repeat(64) });
