@@ -12,6 +12,7 @@ const sheet = (name = 'Ficha revisada'): ReceptionSheet => ({
   name, subtitle: null, description: 'Datos visibles', category: null, finishes: [], sizes: [], tones: [],
   unit: 'Caja', measurements: [{ name: 'Peso', value: 0, unit: 'kg' }],
   unitCost: null, salePrice: 0, quantity: null, supplier: null,
+
 });
 function deferred() {
   let resolve!: () => void;
@@ -375,7 +376,7 @@ test('el escaneo de Recepción integrada comparte cupos, reservas y sesiones con
     const tasks = '/api/assistant/tasks';
     await call(tasks + '/products?search=foco', admin.token, 'GET', undefined, 403);
     await db.execute('UPDATE users SET assistant_beta=1 WHERE id IN (?,?,?)', [admin.id, other.id, seller.id]);
-    assert.deepEqual(await call('/api/assistant/access?capabilities=1', admin.token), { enabled: true, businessTools: true, historySync: true, documentTools: true, productSheets: true, workflows: true });
+    assert.deepEqual(await call('/api/assistant/access?capabilities=1', admin.token), { enabled: true, businessTools: true, historySync: true, documentTools: true, productSheets: true, workflows: true, inventoryTools: true });
     const intent = await call('/api/assistant/chat', admin.token, 'POST', {
       turns: [{ role: 'user', text: 'Muéstrame los focos' }], attachment: null, businessTools: true,
     });
@@ -647,6 +648,84 @@ test('el escaneo de Recepción integrada comparte cupos, reservas y sesiones con
     await db.execute('UPDATE users SET assistant_beta=0 WHERE id=?', [admin.id]);
     await call(route, admin.token, 'GET', undefined, 403);
     await call(route, admin.token, 'PUT', body, 403);
+  });
+
+  await t.test('el asistente consulta tres orígenes y edita precios y portadas con versión y confirmación', async () => {
+    await db.execute('UPDATE users SET assistant_beta=1 WHERE id IN (?,?,?)', [admin.id, seller.id, other.id]);
+    await db.execute("UPDATE business_licenses SET plan='pro',status='active',expires_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL 2 DAY) WHERE business_id=?", [businessA]);
+    const name = 'Café multiorigen de prueba';
+    const [article] = await db.execute<ResultSetHeader>("INSERT INTO products(business_id,user_id,name,description,price,stock,unit) VALUES (?,?,?,'Artículo de cotizaciones',12,0,'Bolsa')", [businessA, admin.id, name]);
+    const receptionId = randomUUID(), categoryId = randomUUID(), catalogId = randomUUID(), supplierId = randomUUID(), itemId = receptionId;
+    const photos = [1, 2, 3, 4].map(value => Buffer.from([255, 216, 255, 224, value, 255, 217]).toString('base64'));
+    await db.execute('INSERT INTO recepcion_categories(business_id,id,name) VALUES (?,?,?)', [businessA, categoryId, 'Categoría multiorigen']);
+    await db.execute(`INSERT INTO recepcion_products(business_id,id,category_id,name,subtitle,description,finishes,sizes,tones,sale_price,photo,photo_version,additional_photos,unit,measurements)
+      VALUES (?,?,?,?,'','Datos reales','[]','[]','[]',20,?,?,?,'Caja','[]')`,
+    [businessA, receptionId, categoryId, name, Buffer.from(photos[0], 'base64'), randomUUID(), JSON.stringify([photos[1], photos[2]])]);
+    await db.execute("INSERT INTO supplier_catalog_suppliers(business_id,id,name,contact,phone,email,notes) VALUES (?,?,?,'','','','')", [businessA, supplierId, 'Proveedor multiorigen']);
+    await db.execute("INSERT INTO supplier_catalogs(business_id,id,supplier_id,name,currency,source,source_name) VALUES (?,?,?,?,'USD','manual','')", [businessA, catalogId, supplierId, 'Lista multiorigen']);
+    await db.execute("INSERT INTO supplier_catalog_items(business_id,id,catalog_id,sku,sku_key,name,description,unit,brand,origin,supplier_price,sale_price) VALUES (?,?,?,'CAFE','cafe',?,'Ficha del proveedor','Bolsa','','',10,40)",
+      [businessA, itemId, catalogId, name]);
+    const search = (source: string, token = admin.token, ids?: string) => call('/api/assistant/tasks/inventory?source=' + source + '&query=' + (ids ? '' : encodeURIComponent(name)) + (ids ? '&ids=' + ids : ''), token);
+    const found = await search('all');
+    assert.deepEqual(found.products.map((row: RowDataPacket) => row.source).sort(), ['articles', 'reception', 'supplier_catalog']);
+    assert.equal(found.products.find((row: RowDataPacket) => row.source === 'supplier_catalog').containerName, 'Lista multiorigen · Proveedor multiorigen');
+    assert.equal(found.products.find((row: RowDataPacket) => row.source === 'supplier_catalog').currency, 'USD');
+    assert.ok(found.products.every((row: RowDataPacket) => /^[a-f0-9]{64}$/.test(row.version)));
+    await call(prefix + '/access/' + seller.id, admin.token, 'PUT', { access: 'none' });
+    const limited = await search('all', seller.token);
+    assert.ok(limited.products.every((row: RowDataPacket) => row.source !== 'reception'));
+    assert.equal(limited.products.find((row: RowDataPacket) => row.source === 'supplier_catalog').supplierPrice, undefined);
+    await call('/api/assistant/tasks/inventory?source=reception', seller.token, 'GET', undefined, 403);
+    await call(prefix + '/access/' + seller.id, admin.token, 'PUT', { access: 'view' });
+    assert.equal((await search('reception', seller.token)).products[0].salePrice, null);
+    for (const row of found.products) assert.equal((await search(row.source, other.token, row.id)).products.length, 0);
+    const changes = found.products.map((row: RowDataPacket) => ({ source: row.source, id: row.id, version: row.version,
+      patch: { salePrice: row.source === 'articles' ? 15 : row.source === 'reception' ? 25 : 45 } }));
+    const endpoint = '/api/assistant/tasks/inventory-changes';
+    const apply = (body: unknown, status = 200, token = admin.token) => call(endpoint, token, 'POST', body, status);
+    await apply({ operationId: randomUUID(), changes }, 403, seller.token);
+    await apply({ operationId: randomUUID(), changes: changes.map((row: RowDataPacket, index: number) => index === 1 ? { ...row, version: '0'.repeat(64) } : row) }, 409);
+    assert.equal((await search('articles')).products[0].salePrice, 12, 'Un conflicto no guarda la primera parte del grupo.');
+    const operationId = randomUUID();
+    const [confirmed, simultaneous] = await Promise.all([apply({ operationId, changes }), apply({ operationId, changes })]);
+    assert.deepEqual(simultaneous, confirmed);
+    assert.deepEqual(await apply({ operationId, changes }), confirmed, 'Un reintento no repite las modificaciones.');
+    const updated = await search('all');
+    assert.deepEqual(updated.products.map((row: RowDataPacket) => row.salePrice), [15, 25, 45]);
+    const [[catalog]] = await db.query<RowDataPacket[]>('SELECT version FROM supplier_catalogs WHERE business_id=? AND id=?', [businessA, catalogId]);
+    assert.equal(Number(catalog.version), 2, 'La lista actualiza la versión para la sincronización normal.');
+    await apply({ operationId, changes: changes.map((row: RowDataPacket) => ({ ...row, patch: { salePrice: 1 } })) }, 409);
+    const rec = updated.products.find((row: RowDataPacket) => row.source === 'reception');
+    const choose = { operationId: randomUUID(), changes: [{ source: 'reception', id: receptionId, version: rec.version, patch: { coverIndex: 2 } }] };
+    await apply(choose);
+    await apply(choose);
+    const photoPath = prefix + '/catalog/products/' + receptionId + '/photo';
+    assert.equal((await call(photoPath, admin.token)).base64, photos[2]);
+    assert.equal((await call(photoPath + '?index=1', admin.token)).base64, photos[1]);
+    assert.equal((await call(photoPath + '?index=2', admin.token)).base64, photos[0]);
+    const swapped = (await search('reception')).products[0];
+    assert.equal(swapped.photoCount, 3);
+    assert.equal(swapped.photoVersion, choose.operationId);
+    await apply({ operationId: randomUUID(), changes: [{ source: 'reception', id: receptionId, version: swapped.version, patch: { useAttachedCover: true }, photoBase64: photos[3] }] });
+    assert.equal((await call(photoPath, admin.token)).base64, photos[3]);
+    assert.equal((await call(photoPath + '?index=1', admin.token)).base64, photos[2], 'La portada anterior se conserva en la galería cuando hay espacio.');
+    assert.equal((await call(photoPath + '?index=2', admin.token)).base64, photos[1]);
+    assert.equal((await call(photoPath + '?index=3', admin.token)).base64, photos[0]);
+    await apply({ operationId: randomUUID(), changes: [{ source: 'reception', id: receptionId, version: swapped.version, patch: { coverIndex: 1 } }] }, 409);
+    const item = (await search('supplier_catalog')).products[0];
+    await apply({ operationId: randomUUID(), changes: [{ source: 'supplier_catalog', id: itemId, version: item.version, patch: { supplierPrice: 0, name: 'Café catálogo corregido', brand: 'Nueva marca' } }] });
+    const edited = (await search('supplier_catalog', admin.token, itemId)).products[0];
+    assert.equal(edited.salePrice, 45);
+    assert.equal(edited.supplierPrice, 0);
+    assert.equal(edited.name, 'Café catálogo corregido');
+    assert.equal(edited.brand, 'Nueva marca');
+    assert.equal(edited.description, 'Ficha del proveedor');
+    await apply({ operationId: randomUUID(), changes: [{ source: 'supplier_catalog', id: itemId, version: edited.version, patch: { coverIndex: 0 } }] }, 400);
+    await db.execute("UPDATE business_licenses SET expires_at=DATE_SUB(UTC_TIMESTAMP(),INTERVAL 1 DAY) WHERE business_id=?", [businessA]);
+    await apply({ operationId: randomUUID(), changes: [{ source: 'supplier_catalog', id: itemId, version: edited.version, patch: { salePrice: 50 } }] }, 403);
+    assert.equal((await search('supplier_catalog', admin.token, itemId)).products[0].salePrice, 45);
+    await db.execute('UPDATE users SET assistant_beta=0 WHERE id=?', [admin.id]);
+    await call('/api/assistant/tasks/inventory?source=all', admin.token, 'GET', undefined, 403);
   });
 
 });

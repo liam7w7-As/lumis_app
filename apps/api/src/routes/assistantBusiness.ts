@@ -10,6 +10,7 @@ import { ApiError, conflict, notFound } from '../middlewares/errorHandler';
 import type { AuthRequest } from '../middlewares/requireAuth';
 import { assistantProductSheetRouter } from './assistantProductSheet';
 import { searchAssistantArticles } from '../lib/assistantArticleSearch';
+import { assistantInventoryRouter } from './assistantInventory';
 
 const id = z.number().int().positive().safe();
 const search = z.string().trim().max(150).default('');
@@ -27,6 +28,7 @@ assistantBusinessRouter.use(async (req: AuthRequest, _res, next) => {
   catch (error) { next(error); }
 });
 assistantBusinessRouter.use(assistantProductSheetRouter);
+assistantBusinessRouter.use(assistantInventoryRouter);
 
 assistantBusinessRouter.get('/receipts/:id', async (req: AuthRequest, res, next) => {
   try {

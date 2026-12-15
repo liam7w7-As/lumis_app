@@ -51,6 +51,11 @@ export async function confirmAssistantWrite(task: AssistantWrite, operationId: s
     return verified.data;
   };
   switch (task.kind) {
+    case 'edit_inventory': {
+      const { data } = await post<{ updated: { source: string; id: string }[] }>('/api/assistant/tasks/inventory-changes', { operationId, changes: task.changes });
+      if (task.changes.some(change => change.source === 'articles')) void refreshAssistantRecords(token).catch(() => {});
+      return { message: `Cambios guardados en ${data.updated.length} ${data.updated.length === 1 ? 'producto' : 'productos'}.` };
+    }
     case 'change_prices': {
       const { data } = await post<{ products: Product[] }>('/api/assistant/tasks/prices', { operationId, changes: task.changes });
       void Promise.all(data.products.map(product => rememberAssistantProduct(token, product))).catch(() => {});

@@ -8,6 +8,8 @@ import type { AssistantCreateDocument, AssistantDocumentChange, AssistantDocumen
 import { prepareAssistantDocumentTask } from './assistantDocuments';
 import { prepareAssistantProductSheet, type SheetPhotoContext } from './assistantProductSheet';
 import type { ProductSheetProposal } from '../../../api/src/contracts/assistantProductSheet';
+import type { AssistantInventoryChange, AssistantInventoryProduct } from '../../../api/src/contracts/assistantInventory';
+import { prepareAssistantInventoryTask } from './assistantInventory';
 
 const endpoint = '/api/assistant/tasks';
 export const assistantSelectionLimit = 16;
@@ -19,6 +21,7 @@ type SalePage = { sales: SaleMatch[]; count: number; sold: number; receivable: n
 export type AssistantDocument = { kind: 'sale' | 'quote' | 'delivery'; id: number; label: string; preview?: boolean };
 export type PriceChange = { id: number; previous: number; price: number };
 export type AssistantWrite =
+  | { kind: 'edit_inventory'; changes: AssistantInventoryChange[] }
   | { kind: 'change_prices'; changes: PriceChange[] }
   | ({ kind: 'draft_quote' } & AssistantCreateDocument)
   | ({ kind: 'draft_sale'; paymentMethod: SaleDetail['metodoPago']; initialPayment?: number } & AssistantCreateDocument)
@@ -35,6 +38,9 @@ export type AssistantBusinessResult = {
   more?: boolean;
   write?: AssistantWrite;
   sheet?: ProductSheetProposal;
+  inventoryProducts?: AssistantInventoryProduct[];
+  coverPreview?: { name: string; before: string; after: string };
+  coverPreviews?: { name: string; before: string; after: string }[];
 };
 
 const queryPath = (path: string, values: Record<string, string | number | undefined | null>) => {
@@ -103,6 +109,7 @@ export async function prepareAssistantBusinessTask(task: AssistantTask, options:
   };
 
   switch (task.kind) {
+    case 'find_inventory': case 'edit_inventory': return prepareAssistantInventoryTask(task, { read, admin, money: format, page, photoBase64: options.sheetPhoto?.base64 });
     case 'product_sheet': return prepareAssistantProductSheet(task, read, selected, options.sheetPhoto);
     case 'find_quotes': case 'draft_sale': case 'edit_quote': case 'edit_sale': case 'convert_quote':
       return prepareAssistantDocumentTask(task, { read, findProduct, money: format, page });

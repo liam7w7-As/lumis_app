@@ -9,6 +9,7 @@ import * as historyContracts from '../../apps/api/src/contracts/assistantHistory
 import type { AssistantBusinessTools } from '../../apps/mobile/src/components/AssistantConversation';
 import { sampleProductSheet } from './productSheetFixtures';
 import * as workflowTools from '../../apps/mobile/src/lib/assistantWorkflow';
+import * as inventoryContracts from '../../apps/api/src/contracts/assistantInventory';
 
 test('el asistente envía fotos y recupera el historial por cuenta con contexto corto', async t => {
   class TestApiError extends Error {
@@ -51,6 +52,7 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
     'expo-document-picker': {},
     '../../../recepcion/src/lib/catalogPhoto': { pickCatalogPhoto: async () => photo },
     '../../../api/src/contracts/assistantChat': { assistantFirstName },
+    '../../../api/src/contracts/assistantInventory': inventoryContracts,
     '../theme/ThemeContext': { useTheme: () => ({ colors: { primary: '#7355ff' } }) },
     '../offline/runtime': { rememberAssistantProduct: async () => {} },
     '../lib/api': { ApiError: TestApiError, requestOnline: async (path: string, options: any) => {
@@ -456,4 +458,37 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
   nodes(render()).find(node => node.props.title === 'Confirmar').props.onPress();
   await settle();
   assert.equal(priceWrites, 1);
+  newChat();
+  const receptionId = '8ec91df1-d547-4f87-a36c-ac79f49f6579';
+  let coversWritten = 0, receivedPhoto: any;
+  const inventoryProduct = { source: 'reception' as const, id: receptionId, name: 'Café arábica', description: '', unit: 'Bolsa', code: '', brand: '', origin: '',
+    salePrice: 220, photoCount: 3, photoVersion: receptionId, containerName: null, containerId: null, currency: 'Bs.', version: 'f'.repeat(64) };
+  businessTools = { ...businessTools, inventoryTools: true, prepare: async (task, _selected, _page, _signal, attachment) => {
+    if (task.kind === 'find_inventory') return { message: 'Un producto de Recepción.', inventoryProducts: [inventoryProduct] };
+    receivedPhoto = attachment;
+    return { message: 'Revisa la nueva portada.', coverPreview: { name: 'Café arábica', before: 'data:image/jpeg;base64,anterior', after: 'data:image/jpeg;base64,' + attachment?.base64 },
+      write: { kind: 'edit_inventory', changes: [{ source: 'reception', id: receptionId, version: 'f'.repeat(64), patch: { useAttachedCover: true }, photoBase64: attachment?.base64 }] } };
+  }, confirm: async () => { coversWritten++; return { message: 'Portada actualizada.' }; } };
+  chatOverride = response({ kind: 'find_inventory', inventory: { source: 'reception', query: 'café' } });
+  find('Mensaje al asistente').props.onChangeText('Busca el café en Recepción'); find('Enviar mensaje').props.onPress();
+  await settle();
+  assert.equal(requests.at(-1).inventoryTools, true);
+  find('Recepción · Café arábica').props.onPress();
+  find('Adjuntar archivo o foto').props.onPress();
+  nodes(render()).find(node => node.type === 'Pressable' && node.props.children?.props?.children === 'Galería').props.onPress();
+  await settle();
+  chatOverride = response({ kind: 'edit_inventory', inventory: { edits: [{ source: 'reception', id: receptionId, patch: { useAttachedCover: true } }] } });
+  find('Mensaje al asistente').props.onChangeText('Usa esta foto como portada'); find('Enviar mensaje').props.onPress();
+  await settle();
+  assert.equal(requests.at(-1).selectedInventory[0].source, 'reception');
+  assert.equal(requests.at(-1).memory.lastInventory.products[0].id, receptionId);
+  assert.equal(requests.at(-1).inventoryPhotoAvailable, true);
+  assert.equal(receivedPhoto.base64, photo);
+  assert.ok(find('Portada actual de Café arábica'));
+  assert.ok(find('Nueva portada de Café arábica'));
+  assert.equal(coversWritten, 0);
+  nodes(render()).find(node => node.props.title === 'Confirmar').props.onPress();
+  await settle();
+  assert.equal(coversWritten, 1);
+  assert.match(JSON.stringify(render()), /Portada actualizada/);
 });

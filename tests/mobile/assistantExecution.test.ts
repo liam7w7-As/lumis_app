@@ -18,6 +18,7 @@ test('la confirmación del asistente conserva claves, recupera resultados incier
       calls.push({ path, options });
       if (options.method === 'POST') {
         if (uncertain) throw new ApiError(0, 'Se perdió la respuesta.', 'NETWORK_ERROR');
+        if (path.endsWith('/inventory-changes')) return { data: { updated: options.body.changes.map((change: any) => ({ source: change.source, id: change.id })) } };
         return { data: { quote: { id: 21 }, sale: { id: 31 }, ok: true } };
       }
       if (path.startsWith('/api/assistant/tasks/receipts/')) {
@@ -90,4 +91,13 @@ test('la confirmación del asistente conserva claves, recupera resultados incier
   assert.equal(calls[0].options.headers['X-Lumis-Base-Version'], version);
   receipt = undefined;
   await assert.rejects(exports.confirmAssistantWrite(edit, 'stable-unknown-edit', 'token', signal), /Se perdió la respuesta/);
+  uncertain = false; calls.length = 0;
+  const changed = await exports.confirmAssistantWrite({ kind: 'edit_inventory', changes: [{ source: 'reception', id: 'reception-id', version,
+    patch: { useAttachedCover: true }, photoBase64: 'attached-photo' }] }, 'stable-inventory-operation', 'token', signal);
+  assert.match(changed.message, /1 producto/);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].path, '/api/assistant/tasks/inventory-changes');
+  assert.equal(calls[0].options.body.operationId, 'stable-inventory-operation');
+  assert.equal(calls[0].options.body.changes[0].photoBase64, 'attached-photo');
+  assert.equal(calls[0].options.headers['X-Lumis-Assistant-Task'], 'edit_inventory');
 });

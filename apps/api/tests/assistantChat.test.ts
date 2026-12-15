@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { assistantChatInput, readAssistantChat, validateAssistantReply } from '../src/lib/assistantChat';
+import { inventoryChangesSchema, inventoryIntentSchema } from '../src/lib/assistantInventorySchema';
 
 test('el contrato del chat habilita tareas concretas y deja catálogos para administradores', () => {
   const envelope = { text: 'Preparando revisión.', action: 'none', mode: null, percent: null, exportPdf: false };
@@ -21,6 +22,57 @@ test('listar todos los artículos admite filtros vacíos sin una respuesta incom
       lastResult: { kind: 'find_products', source: 'articles', query: 'café', status: 'found', message: 'Un artículo.',
         products: [{ id: 12, name: 'Café arábica', price: 180 }] } } });
   assert.equal(request.success, true);
+});
+
+test('las herramientas de inventario requieren la capacidad nueva y conservan el origen', () => {
+  const envelope = { text: 'Revisa el cambio en Recepción.', action: 'none', mode: null, percent: null, exportPdf: false };
+  const task = { kind: 'edit_inventory', inventory: { edits: [{ source: 'reception', id: '8ec91df1-d547-4f87-a36c-ac79f49f6579', patch: { salePrice: 220, name: null } }] } };
+  assert.equal(validateAssistantReply({ ...envelope, task }, true, true, true, true, true).task, undefined);
+  assert.deepEqual(validateAssistantReply({ ...envelope, task }, true, true, true, true, true, true).task, task);
+  assert.equal(inventoryIntentSchema.safeParse({ source: 'all', query: '', edits: null }).success, true);
+  assert.equal(inventoryIntentSchema.safeParse({ edits: [{ source: 'all', id: '12', patch: { salePrice: 1 } }] }).success, false);
+  assert.equal(inventoryIntentSchema.safeParse({ edits: [{ source: 'articles', id: '12', patch: { execute: 'SQL' } }] }).success, false);
+  assert.equal(inventoryChangesSchema.safeParse({ operationId: '8ec91df1-d547-4f87-a36c-ac79f49f6579', changes: [
+    { source: 'reception', id: '8ec91df1-d547-4f87-a36c-ac79f49f6579', version: 'a'.repeat(64), patch: { coverIndex: 1, useAttachedCover: true } },
+  ] }).success, false);
+  assert.equal(validateAssistantReply({ ...envelope, task: { kind: 'change_prices', amount: 220 } }, true, true, true, true, true, true).task, undefined);
+});
+
+test('el modelo recibe coincidencias separadas por origen y solo consultas permitidas', async t => {
+  const original = process.env.OPENAI_API_KEY;
+  process.env.OPENAI_API_KEY = 'mock-inventory-key';
+  t.after(() => { if (original === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = original; });
+  const payloads: any[] = [], searches: any[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
+    const payload = JSON.parse(String(options.body)); payloads.push(payload);
+    if (payloads.length === 1) return Response.json({ status: 'completed', output: [{ type: 'function_call', name: 'search_products', call_id: 'inventory_1',
+      arguments: JSON.stringify({ source: 'all', query: 'café', catalog: '', ids: [], page: 1 }) }] });
+    return Response.json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({
+      text: 'Hay café en Artículos y Recepción. ¿De qué listado quieres los datos?', action: 'none', mode: null, percent: null, exportPdf: false, task: null,
+    }) }] }] });
+  });
+  const raw = await readAssistantChat(assistantChatInput.parse({ attachment: null, businessTools: true, inventoryTools: true, documentTools: true,
+    productSheets: true, selectedInventory: [{ source: 'reception', id: '8ec91df1-d547-4f87-a36c-ac79f49f6579', name: 'Café' }],
+    turns: [{ role: 'user', text: 'Quiero buscar café.' }] }), true, 'Augusto', {
+    searchArticles: async () => { throw Error('No debe fijar el origen a Artículos.'); },
+    searchProducts: async input => {
+      searches.push(input);
+      const row = { name: 'Café', description: 'Características reales', unit: 'Bolsa', code: '', brand: '', origin: '', salePrice: 180,
+        containerId: null, containerName: null, currency: 'Bs.', photoCount: 0, photoVersion: null, version: 'a'.repeat(64) };
+      return { products: [{ ...row, source: 'articles', id: '12' }, { ...row, source: 'reception', id: '8ec91df1-d547-4f87-a36c-ac79f49f6579' }],
+        groups: [{ source: 'articles', total: 1, available: true }, { source: 'reception', total: 1, available: true }], page: 1, pageSize: 10, more: false };
+    },
+  });
+  assert.equal(payloads[0].tools[0].name, 'search_products');
+  assert.equal(payloads[0].tools.length, 1);
+  assert.equal(searches[0].source, 'all');
+  const observed = JSON.parse(payloads[1].input.at(-1).output);
+  assert.deepEqual(observed.products.map((row: any) => row.source), ['articles', 'reception']);
+  assert.equal(observed.products[0].version, undefined);
+  assert.equal(JSON.parse(payloads[0].input[0].content[1].text).selectedInventory[0].source, 'reception');
+  assert.equal(payloads[0].text.format.schema.properties.task.anyOf[1].properties.kind.enum.includes('edit_inventory'), true);
+  assert.equal(payloads[0].text.format.schema.properties.task.anyOf[1].properties.kind.enum.includes('change_prices'), false);
+  assert.equal(validateAssistantReply(raw, true, true, true, true, false, true).task, undefined);
 });
 
 test('el chat consulta artículos reales y conserva la búsqueda dentro de la respuesta estructurada', async t => {

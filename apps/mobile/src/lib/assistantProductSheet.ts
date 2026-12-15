@@ -2,7 +2,7 @@ import type { AssistantTask } from '../../../api/src/contracts/assistantChat';
 import type { ProductSheetCandidate, ProductSheetProposal, ProductSheetResponse } from '../../../api/src/contracts/assistantProductSheet';
 import type { AssistantBusinessResult, AssistantRead, AssistantReference } from './assistantBusiness';
 
-export type SheetPhotoContext = { source?: ProductSheetCandidate['source']; id?: string };
+export type SheetPhotoContext = { source?: ProductSheetCandidate['source']; id?: string; base64?: string };
 const endpoint = '/api/assistant/tasks';
 export const productSheetPath = (source: ProductSheetCandidate['source'], id: string) =>
   endpoint + '/product-sheet?' + new URLSearchParams({ source, id });

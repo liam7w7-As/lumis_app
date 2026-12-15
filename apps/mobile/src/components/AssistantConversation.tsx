@@ -26,6 +26,7 @@ import type { ProductSheetCandidate, ProductSheetProposal } from '../../../api/s
 import type { SheetPhotoContext } from '../lib/assistantProductSheet';
 import type { AssistantWorkflowArtifact } from '../../../api/src/contracts/assistantWorkflow';
 import { createAssistantWorkflow, advanceAssistantWorkflow, resolveAssistantWorkflowStep, assistantWorkflowLabel } from '../lib/assistantWorkflow';
+import { assistantInventoryLabels, type AssistantInventoryReference } from '../../../api/src/contracts/assistantInventory';
 
 export type AssistantPhoto = { base64: string; scanId: string };
 export type AssistantAttachment = { kind: 'photo'; photo: AssistantPhoto }
@@ -37,6 +38,7 @@ type ProductReview = { state: 'review'; name: string | null; price: number | nul
 type ProductResult = ProductReview | { state: 'saved'; product: Product };
 
 export type AssistantBusinessTools = {
+  inventoryTools?: boolean;
   documentActions?: boolean;
   productSheets?: boolean;
   workflows?: boolean;
@@ -71,6 +73,7 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
   const [businessCompletion, setBusinessCompletion] = useState<AssistantCompletion | null>(null);
   const [previewPdf, setPreviewPdf] = useState<PreparedPdf | null>(null);
   const [selection, setSelection] = useState<AssistantReference[]>([]);
+  const [inventorySelection, setInventorySelection] = useState<AssistantInventoryReference[]>([]);
   const [productReview, setProductReview] = useState<ProductReview | null>(null);
   const [productName, setProductName] = useState('');
   const [productPrice, setProductPrice] = useState('');
@@ -91,6 +94,7 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
       saved => { if (current) {
         setHistory(saved);
         setSelection(saved.threads.find(thread => thread.id === saved.activeId)?.memory?.selectedProducts ?? []);
+        setInventorySelection(saved.threads.find(thread => thread.id === saved.activeId)?.memory?.selectedInventory ?? []);
       } },
       () => { if (current) setLoadFailed(true); },
     );
@@ -113,6 +117,7 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
         if (controller.signal.aborted) return;
         setHistory(previous => JSON.stringify(previous) === JSON.stringify(saved) ? previous : saved);
         setSelection(saved.threads.find(thread => thread.id === saved.activeId)?.memory?.selectedProducts ?? []);
+        setInventorySelection(saved.threads.find(thread => thread.id === saved.activeId)?.memory?.selectedInventory ?? []);
         setSyncFailed(false);
       } catch (problem) {
         if (controller.signal.aborted) return;
@@ -147,6 +152,7 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
     setBusinessCompletion(null);
     setPreviewPdf(null);
     setSelection(history.threads.find(thread => thread.id === id)?.memory?.selectedProducts ?? []);
+    setInventorySelection(history.threads.find(thread => thread.id === id)?.memory?.selectedInventory ?? []);
     setProductReview(null);
     setAttachment(null);
     setSentAttachment(null);
@@ -309,7 +315,9 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
       const document = result.documents?.[0];
       const completed = updateAssistantThread(setPendingAssistantWrite(queued, activeThread.id), activeThread.id,
         [...turns, { role: 'assistant', text: result.message }], {
-          taskStatus: 'completed', lastResult: undefined, selectedProducts: write.kind === 'change_prices' ? [] : selection,
+          taskStatus: 'completed', lastResult: undefined, lastInventory: undefined,
+          selectedInventory: write.kind === 'edit_inventory' ? [] : inventorySelection,
+          selectedProducts: write.kind === 'change_prices' ? [] : selection,
           ...(activeThread.memory?.lastTask && document ? {
             lastTask: ['draft_quote', 'draft_sale', 'edit_quote', 'edit_sale', 'convert_quote'].includes(activeThread.memory.lastTask.kind)
               ? { kind: document.kind === 'quote' ? 'edit_quote' : 'edit_sale', reference: document.id }
@@ -320,6 +328,10 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
       setBusinessCompletion(result);
       setBusiness(null);
       if (write.kind === 'change_prices') setSelection([]);
+      if (write.kind === 'edit_inventory') {
+        setInventorySelection([]);
+        if (write.changes.some(change => change.patch.useAttachedCover)) setSentAttachment(current => current ? { ...current, used: true } : current);
+      }
       await completeWorkflowStep(completed, activeThread.id, signal, document
         ? { kind: document.kind === 'quote' ? 'quote' : 'sale', id: document.id } : undefined);
     });
@@ -328,7 +340,10 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
     if (!businessTools || !business || page < 1 || pendingBusiness) return;
     void run('Consultando…', async signal => {
       const result = await businessTools.prepare(business.task, selection, page, signal);
-      if (!signal.aborted) setBusiness({ ...business, result, page });
+      if (!signal.aborted) {
+        setBusiness({ ...business, result, page });
+        if (history && activeThread) persist(updateAssistantThread(history, activeThread.id, turns, assistantBusinessMemory(business.task, result)));
+      }
     });
   };
   const generateSheet = () => {
@@ -370,7 +385,7 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
       setBusinessCompletion(null);
       if (business && !business.result.write && !business.result.sheet) setBusiness(null);
       const result = await requestOnline<AssistantChatReply>('/api/assistant/chat', {
-        method: 'POST', token, signal, timeoutMs: businessTools?.documentActions ? 68000 : contextAttachment?.kind === 'photo' ? 42000 : 26000,
+        method: 'POST', token, signal, timeoutMs: businessTools?.documentActions || businessTools?.inventoryTools ? 68000 : contextAttachment?.kind === 'photo' ? 42000 : 26000,
         body: {
           turns: messages.slice(-ASSISTANT_CONTEXT_LIMIT).map(message => ({
             role: message.role, text: (message.text + (message.context ? '\n' + message.context : '')).slice(0, 1000),
@@ -378,6 +393,8 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
           attachment: contextAttachment?.kind ?? null,
           ...(historySync ? { memory: assistantConversationMemory(activeThread, messages) } : {}),
           ...(businessTools ? { businessTools: true, selectedProducts: selection.map(row => ({ ...row, name: row.name.slice(0, 150) })) } : {}),
+          ...(businessTools?.inventoryTools ? { inventoryTools: true, selectedInventory: inventorySelection,
+            inventoryPhotoAvailable: contextAttachment?.kind === 'photo' || sentAttachment?.value.kind === 'photo' } : {}),
           ...(businessTools?.documentActions ? { documentTools: true } : {}),
           ...(businessTools?.productSheets ? { productSheets: true,
             ...(attachment?.kind !== 'photo' && sentAttachment?.sheetProduct ? { availableSheetPhoto: sentAttachment.sheetProduct } : {}),
@@ -390,19 +407,20 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
       const id = activeThread?.id ?? createSupplierCatalogId();
       const transcript = [...messages, { role: 'assistant' as const, text: result.data.text }];
       let nextHistory = updateAssistantThread(history, id, transcript, result.data.cancelTask
-        ? { lastTask: undefined, lastResult: undefined, taskStatus: 'cancelled', selectedProducts: [] }
-        : result.data.task ? { lastTask: result.data.task, lastResult: undefined, taskStatus: 'review', selectedProducts: selection } : undefined);
+        ? { lastTask: undefined, lastResult: undefined, lastInventory: undefined, taskStatus: 'cancelled', selectedProducts: [], selectedInventory: [] }
+        : result.data.task ? { lastTask: result.data.task, lastResult: undefined, lastInventory: undefined, taskStatus: 'review', selectedProducts: selection } : undefined);
       if (result.data.cancelTask || result.data.task || result.data.action !== 'none') {
         setBusiness(null); setProductReview(null);
         nextHistory = setAssistantWorkflow(nextHistory, id, businessTools?.workflows && !result.data.cancelTask ? createAssistantWorkflow(result.data.nextSteps) : undefined);
         if (result.data.action !== 'none') {
           setSelection([]);
-          nextHistory = updateAssistantThread(nextHistory, id, transcript, { lastTask: undefined, lastResult: undefined, selectedProducts: [], taskStatus: 'review' });
+          setInventorySelection([]);
+          nextHistory = updateAssistantThread(nextHistory, id, transcript, { lastTask: undefined, lastResult: undefined, lastInventory: undefined, selectedProducts: [], selectedInventory: [], taskStatus: 'review' });
         }
       }
       persist(nextHistory);
       setReply(result.data);
-      if (result.data.cancelTask) { setBusiness(null); setSelection([]); }
+      if (result.data.cancelTask) { setBusiness(null); setSelection([]); setInventorySelection([]); }
       if (attachment) { setSentAttachment({ turn, value: attachment, used: false }); setAttachment(null); }
       setDraft('');
       if (result.data.action === 'product' && contextAttachment?.kind === 'photo') {
@@ -417,8 +435,11 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
       if (businessTools && result.data.action === 'none' && result.data.task) {
         const task = result.data.task;
         setBusy('Consultando…');
+        const inventoryPhoto = task.kind === 'edit_inventory'
+          ? contextAttachment?.kind === 'photo' ? contextAttachment.photo.base64 : sentAttachment?.value.kind === 'photo' ? sentAttachment.value.photo.base64 : undefined
+          : undefined;
         const prepared = await businessTools.prepare(task, selection, 1, signal,
-          contextAttachment?.kind === 'photo' ? {} : sentAttachment?.value.kind === 'photo' ? sentAttachment.sheetProduct : undefined);
+          inventoryPhoto ? { base64: inventoryPhoto } : contextAttachment?.kind === 'photo' ? {} : sentAttachment?.value.kind === 'photo' ? sentAttachment.sheetProduct : undefined);
         if (signal.aborted) return;
         setBusiness({ task, result: prepared, page: 1 });
         const context = [prepared.message, ...(prepared.products?.slice(0, 6).map(row => `#${row.id} ${row.name}`) ?? []),
@@ -549,7 +570,36 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
         </View>}
         {taskCard && businessTools && <View style={[styles.action, { borderColor: colors.border }]}>
           <Text style={[styles.label, { color: colors.text }]}>{taskCard.message}</Text>
+          {(taskCard.coverPreviews ?? (taskCard.coverPreview ? [taskCard.coverPreview] : [])).map((preview, index) => <View key={index} accessibilityLabel="Revisión de portada de Recepción" style={{ gap: 6 }}>
+            <Text style={[styles.label, { color: colors.text }]}>{preview.name}</Text>
+            <View style={styles.row}>{(['before', 'after'] as const).map(side => <View key={side} style={{ flex: 1, gap: 6 }}>
+              <Text style={{ color: colors.muted }}>{side === 'before' ? 'Portada actual' : 'Nueva portada'}</Text>
+              <Image source={{ uri: preview[side] }} accessibilityLabel={(side === 'before' ? 'Portada actual de ' : 'Nueva portada de ') + preview.name}
+                resizeMode="contain" style={{ height: 128, width: '100%', borderRadius: 12, backgroundColor: colors.surface }} />
+            </View>)}</View>
+          </View>)}
           {taskCard.lines?.map((line, index) => <Text key={index} style={{ color: colors.text }}>{line}</Text>)}
+          {taskCard.inventoryProducts?.map(row => {
+            const selected = inventorySelection.some(item => item.source === row.source && item.id === row.id);
+            return <Pressable key={row.source + ':' + row.id} accessibilityRole="checkbox" accessibilityState={{ checked: selected }}
+              accessibilityLabel={`${assistantInventoryLabels[row.source]} · ${row.name}${row.containerName ? ' · ' + row.containerName : ''}`}
+              disabled={!!busy || (!selected && inventorySelection.length >= 16)} style={[styles.businessRow, { borderColor: colors.border }]}
+              onPress={() => {
+                const next = selected ? inventorySelection.filter(item => item.source !== row.source || item.id !== row.id)
+                  : [...inventorySelection, { source: row.source, id: row.id, name: row.name }];
+                setInventorySelection(next);
+                if (history && activeThread) persist(updateAssistantThread(history, activeThread.id, turns, { selectedInventory: next }));
+              }}>
+              <Ionicons name={selected ? 'checkbox' : 'square-outline'} color={colors.primary} size={22} />
+              <View style={styles.businessText}>
+                <Text style={{ color: colors.primary }}>{assistantInventoryLabels[row.source]}{row.containerName ? ' · ' + row.containerName : ''}</Text>
+                <Text style={[styles.label, { color: colors.text }]}>{row.name}</Text>
+                <Text style={{ color: colors.muted }}>{row.salePrice === null ? 'Sin precio de venta visible' : 'Venta: ' + row.currency + ' ' + row.salePrice.toLocaleString('es-BO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / {row.unit}</Text>
+                {typeof row.supplierPrice === 'number' && <Text style={{ color: colors.muted }}>Proveedor: {row.currency} {row.supplierPrice.toLocaleString('es-BO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</Text>}
+                {!!row.photoCount && <Text style={{ color: colors.muted }}>{row.photoCount} fotos guardadas</Text>}
+              </View>
+            </Pressable>;
+          })}
           {taskCard.products?.map(row => {
             const selected = selection.some(item => item.id === row.id);
             const detail = [row.codigoInterno, row.description, row.marca, row.procedencia].filter(Boolean).join(' · ');

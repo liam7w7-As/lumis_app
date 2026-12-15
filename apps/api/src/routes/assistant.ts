@@ -12,6 +12,7 @@ import { createReceptionModuleScanRouter } from './receptionModuleScan';
 import { assistantBusinessRouter } from './assistantBusiness';
 import { assistantHistoryRouter } from './assistantHistory';
 import { searchAssistantArticles } from '../lib/assistantArticleSearch';
+import { searchAssistantInventory } from '../lib/assistantInventory';
 
 const productColumns = 'id,name,price,description,stock,unit,codigo_interno AS codigoInterno,marca,procedencia';
 
@@ -58,16 +59,18 @@ export function createAssistantRouter(reader?: ReceptionSheetReader, chat: Assis
           await assertAssistantBeta(userId!, businessId!);
           return searchAssistantArticles(businessId!, search, 10);
         },
+        ...(input.inventoryTools ? { searchProducts: (search: import('../contracts/assistantInventory').AssistantInventorySearch) =>
+          searchAssistantInventory({ businessId: businessId!, userId: userId! }, search) } : {}),
       } : undefined);
       await assertAssistantBeta(userId!, businessId!);
-      res.json(validateAssistantReply(reply, canImport, input.businessTools, input.documentTools, input.productSheets, input.workflows));
+      res.json(validateAssistantReply(reply, canImport, input.businessTools, input.documentTools, input.productSheets, input.workflows, input.inventoryTools));
     } catch (error) { next(error); }
     finally { if (usage) usage.running = false; }
   });
   router.get('/access', async (req: AuthRequest, res, next) => {
     try {
       const enabled = await assistantBetaEnabled(req.userId!, req.businessId!);
-      res.json({ enabled, ...(req.query.capabilities === '1' && enabled ? { businessTools: true, historySync: true, documentTools: true, productSheets: true, workflows: true } : {}) });
+      res.json({ enabled, ...(req.query.capabilities === '1' && enabled ? { businessTools: true, historySync: true, documentTools: true, productSheets: true, workflows: true, inventoryTools: true } : {}) });
     } catch (error) { next(error); }
   });
   router.use('/product-sheet', createReceptionModuleScanRouter(reader ?? readAssistantProductPhoto, true));

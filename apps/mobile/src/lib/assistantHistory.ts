@@ -81,8 +81,13 @@ export function assistantConversationMemory(thread: AssistantThread | undefined,
 }
 
 export function assistantBusinessMemory(task: AssistantTask, result: AssistantBusinessResult): Partial<AssistantMemory> {
-  if (task.kind !== 'find_products' && task.kind !== 'change_prices') return { lastResult: undefined };
-  return { lastResult: {
+  if (task.kind === 'find_inventory' || task.kind === 'edit_inventory') return { lastResult: undefined, lastInventory: {
+    source: task.inventory?.source ?? null, query: task.inventory?.query ?? task.query ?? null, message: result.message.slice(0, 350),
+    status: result.write ? 'ready' : result.inventoryProducts?.length ? 'found' : result.inventoryProducts ? 'empty' : 'needs_input',
+    products: (result.inventoryProducts ?? []).slice(0, 8).map(({ source, id, name }) => ({ source, id, name: name.slice(0, 150) })),
+  } };
+  if (task.kind !== 'find_products' && task.kind !== 'change_prices') return { lastResult: undefined, lastInventory: undefined };
+  return { lastInventory: undefined, lastResult: {
     kind: task.kind, source: 'articles', query: task.query ?? null,
     status: result.write ? 'ready' : result.products?.length ? 'found' : result.products ? 'empty' : 'needs_input',
     message: result.message.slice(0, 350),

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { RowDataPacket } from 'mysql2/promise';
+import type { AssistantInventoryPage, AssistantInventorySearch } from '../contracts/assistantInventory';
 
 export const assistantArticleSearchInput = z.object({
   query: z.string().trim().max(150),
@@ -14,6 +15,7 @@ export type AssistantArticleSearchResult = {
 };
 export type AssistantChatTools = {
   searchArticles(input: AssistantArticleSearchInput): Promise<AssistantArticleSearchResult>;
+  searchProducts?(input: AssistantInventorySearch): Promise<AssistantInventoryPage>;
 };
 
 // Both the chat and its review cards read the same commercial articles. Reception
