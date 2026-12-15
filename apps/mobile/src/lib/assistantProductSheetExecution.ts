@@ -26,8 +26,9 @@ export async function createAssistantProductSheet(proposal: ProductSheetProposal
     read<{ business: Business }>('/api/business'), loadDocFonts(),
     proposal.photo === 'attached' ? Promise.resolve([inlinePhoto(attachedPhoto)]) : proposal.photo === 'stored'
       ? Promise.all(Array.from({ length: Math.min(6, proposal.product.photoCount) }, async (_, index) => {
-        const photo = await read<{ base64: string; version: string }>('/api/modules/recepcion/catalog/products/' +
-          encodeURIComponent(proposal.product.id) + '/photo' + (index ? '?index=' + index : ''));
+        const photo = await read<{ base64: string; version: string }>(proposal.product.source === 'products'
+          ? '/api/product-media/articles/' + encodeURIComponent(proposal.product.id)
+          : '/api/modules/recepcion/catalog/products/' + encodeURIComponent(proposal.product.id) + '/photo' + (index ? '?index=' + index : ''));
         if (photo.version !== proposal.product.photoVersion) throw new ApiError(409,
           'Las fotos cambiaron. Pídeme preparar de nuevo la ficha para usar la portada actual.', 'ASSISTANT_SHEET_CHANGED');
         return inlinePhoto(photo.base64);

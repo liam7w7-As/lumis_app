@@ -23,6 +23,7 @@ export function buildSupplierCatalogExportHtml(input: PublicCatalogDocument): st
   if (products.length > CATALOG_EXPORT_MAX_ITEMS) throw new Error('El PDF admite hasta 2000 artículos.');
   const brand = color(business.color_primario), onBrand = contrastText(brand);
   const showBrand = products.some(item => item.brand.trim()), showOrigin = products.some(item => item.origin.trim());
+  const showPhotos = products.some(item => safeImage(item.photo));
   const day = catalogExportDay(input.date), displayDay = day.split('-').reverse().join('/');
   const revision = Number.isSafeInteger(input.revision) && input.revision >= 0 ? input.revision : 1;
   const images = { logo: safeImage(input.images.logo), facebook: safeImage(input.images.facebook), instagram: safeImage(input.images.instagram),
@@ -35,9 +36,9 @@ export function buildSupplierCatalogExportHtml(input: PublicCatalogDocument): st
   const footer = buildDocumentFooter({ redes_sociales: business.redes_sociales, website: business.website,
     mostrar_facebook: business.mostrar_facebook, mostrar_instagram: business.mostrar_instagram, mostrar_tiktok: business.mostrar_tiktok,
     mostrar_linkedin: business.mostrar_linkedin, mostrar_website: business.mostrar_website, mostrar_direccion: business.mostrar_direccion }, images, address);
-  const articleWidth = 36 + (!showBrand ? 12 : 0) + (!showOrigin ? 12 : 0);
+  const articleWidth = 36 + (!showBrand ? 12 : 0) + (!showOrigin ? 12 : 0) - (showPhotos ? 10 : 0);
   const rows = products.map((item, index) => `<tr class="${index % 2 ? 'even' : 'odd'}${item.name.length + item.description.length > 1800 ? ' long-row' : ''}">
-    <td class="code">${escape(item.code || '-')}</td><td class="article"><div class="product-name">${escape(item.name || 'Artículo')}</div>${item.description ? `<div class="description">${escape(item.description)}</div>` : ''}</td>
+    ${showPhotos ? `<td class="product-photo">${safeImage(item.photo) ? `<img src="${safeImage(item.photo)}" alt="${escape(item.name)}">` : ''}</td>` : ''}<td class="code">${escape(item.code || '-')}</td><td class="article"><div class="product-name">${escape(item.name || 'Artículo')}</div>${item.description ? `<div class="description">${escape(item.description)}</div>` : ''}</td>
     ${showBrand ? `<td class="brand">${escape(item.brand || '-')}</td>` : ''}${showOrigin ? `<td class="origin">${escape(item.origin || '-')}</td>` : ''}
     <td class="unit">${escape(item.unit || 'Unidad')}</td><td class="price">${item.salePrice === null ? '<span class="unpriced">Consultar precio</span>' : escape(input.currency) + ' ' + money(item.salePrice)}</td></tr>`).join('');
   return `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>${escape(title)} - ${escape(business.nombre)}</title>
@@ -52,14 +53,14 @@ export function buildSupplierCatalogExportHtml(input: PublicCatalogDocument): st
   .products{table-layout:fixed}.products thead{display:table-header-group}.products tr{break-inside:avoid;page-break-inside:avoid}.products .long-row{break-inside:auto;page-break-inside:auto}
   .products th{background:${brand};color:${onBrand};text-align:left;font-weight:600;font-size:7.3pt;padding:3mm 2mm;line-height:1.25;border-right:.4pt solid ${onBrand}33}
   .products th:last-child{border-right:0;text-align:right}.products td{padding:3mm 2mm;border-bottom:.5pt solid #e4e7ef;vertical-align:middle;overflow-wrap:anywhere;font-size:7.8pt;line-height:1.45}
-  .products .even td{background:#f6f7fb}.code{width:12%;font-size:7.1pt!important;color:#687082}.article{width:${articleWidth}%}.brand,.origin{width:12%}.unit{width:10%}.price{width:18%;text-align:right;white-space:nowrap;font-weight:600;font-variant-numeric:tabular-nums}.product-name{font-weight:500}.description{color:#687082;font-size:7pt;line-height:1.5;margin-top:1mm;white-space:pre-line;overflow-wrap:anywhere}.unpriced{font-weight:400;font-size:7pt;white-space:normal;color:#687082}
+  .products .even td{background:#f6f7fb}.product-photo{width:10%;text-align:center}.product-photo img{display:block;width:13mm;height:13mm;object-fit:contain;margin:auto}.code{width:12%;font-size:7.1pt!important;color:#687082}.article{width:${articleWidth}%}.brand,.origin{width:12%}.unit{width:10%}.price{width:18%;text-align:right;white-space:nowrap;font-weight:600;font-variant-numeric:tabular-nums}.product-name{font-weight:500}.description{color:#687082;font-size:7pt;line-height:1.5;margin-top:1mm;white-space:pre-line;overflow-wrap:anywhere}.unpriced{font-weight:400;font-size:7pt;white-space:normal;color:#687082}
   .closing{margin:4mm 0;color:#747c8d;font-size:7pt}.page-footer{position:fixed;left:0;right:0;bottom:4mm;height:19mm;color:#858c99}.footer-rule{border-top:.5pt solid #c9ced8;margin-bottom:2.2mm}.footer-edition{font-size:6.5pt;line-height:1.3;margin-bottom:2mm;overflow-wrap:anywhere}
   .page-footer table{table-layout:fixed}.page-footer td{vertical-align:middle;padding:0}.page-footer .footer-group{width:auto;table-layout:auto}.footer-group td{vertical-align:middle;line-height:10pt}.footer-icon-cell{width:3.2mm;padding-right:.7mm!important}.footer-icon{display:block;width:2.5mm;height:2.5mm;margin:0}.footer-text{display:block;position:relative;top:1.1pt;font-family:Prompt,Poppins,sans-serif;font-size:7.2pt;line-height:10pt;color:#858c99;overflow-wrap:anywhere}.footer-web{margin-left:auto}
   </style></head><body><div class="page-footer"><div class="footer-rule"></div><div class="footer-edition">${escape(business.nombre)} · ${displayDay} · Revisión ${revision}</div>${footer}</div>
   <table class="page-frame"><tbody><tr><td><table class="masthead"><tr><td class="identity">${images.logo ? `<img class="logo" src="${images.logo}" alt="${escape(business.nombre)}">` : ''}<div class="company">${escape(business.nombre)}</div>${contact ? `<div class="contact">${contact}</div>` : ''}</td>
   <td class="heading"><div class="eyebrow">Catálogo comercial</div><h1 class="title">${escape(title)}</h1><div class="edition">${displayDay}<br>Revisión ${revision}</div></td></tr></table>
   <div class="catalog-meta"><strong>${products.length} ${products.length === 1 ? 'artículo' : 'artículos'}</strong><span class="meta-currency">Precios en ${escape(input.currency)}</span></div>
-  <table class="products"><colgroup><col class="code"><col class="article">${showBrand ? '<col class="brand">' : ''}${showOrigin ? '<col class="origin">' : ''}<col class="unit"><col class="price"></colgroup>
-  <thead><tr><th>Código</th><th>Artículo</th>${showBrand ? '<th>Marca</th>' : ''}${showOrigin ? '<th>Procedencia</th>' : ''}<th>Unidad</th><th>Precio de venta</th></tr></thead><tbody>${rows}</tbody></table>
+  <table class="products"><colgroup>${showPhotos ? '<col class="product-photo">' : ''}<col class="code"><col class="article">${showBrand ? '<col class="brand">' : ''}${showOrigin ? '<col class="origin">' : ''}<col class="unit"><col class="price"></colgroup>
+  <thead><tr>${showPhotos ? '<th>Foto</th>' : ''}<th>Código</th><th>Artículo</th>${showBrand ? '<th>Marca</th>' : ''}${showOrigin ? '<th>Procedencia</th>' : ''}<th>Unidad</th><th>Precio de venta</th></tr></thead><tbody>${rows}</tbody></table>
   <div class="closing">${products.some(item => item.salePrice === null) ? 'Los artículos indicados como «Consultar precio» requieren confirmación.' : ''}</div></td></tr></tbody><tfoot aria-hidden="true"><tr><td></td></tr></tfoot></table></body></html>`;
 }

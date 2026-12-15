@@ -19,11 +19,12 @@ function CatalogPhoto({ product, variant, index }: { product: CatalogProduct; va
 
   useEffect(() => {
     let active = true;
+    if (product.photoCount === 0) return;
     void loadPhoto(product.id, product.photoVersion, index).then(base64 => {
       if (active && base64) setUri(`data:image/jpeg;base64,${base64}`);
     }).catch(() => {});
     return () => { active = false; };
-  }, [loadPhoto, online, product.id, product.photoVersion, index, retry]);
+  }, [loadPhoto, online, product.id, product.photoVersion, product.photoCount, index, retry]);
 
   if (uri && !invalid) return <Image source={{ uri }} style={styles.photo} resizeMode="contain"
     accessible={variant === 'detail'} accessibilityLabel={`Foto de ${product.name}`}

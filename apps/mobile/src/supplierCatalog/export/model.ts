@@ -3,6 +3,7 @@ import type { SupplierCatalogItem } from '../../../../api/src/contracts/supplier
 export const CATALOG_EXPORT_MAX_ITEMS = 2000;
 export interface PublicCatalogProduct {
   code: string; name: string; description: string; brand: string; origin: string; unit: string; salePrice: number | null;
+  photo?: string;
 }
 const text = (value: unknown) => typeof value === 'string' ? value.trim() : '';
 export function exportableCatalogItems(items: readonly SupplierCatalogItem[], catalogId: string) {
@@ -14,13 +15,15 @@ export function hasCatalogSalePrice(item: Pick<SupplierCatalogItem, 'salePrice'>
 /** This explicit projection is the only item data allowed across the PDF boundary. */
 export function publicCatalogProducts(items: readonly SupplierCatalogItem[], catalogId: string, options: {
   selectedIds?: ReadonlySet<string>; includeUnpriced?: boolean;
+  photos?: ReadonlyMap<string, string>;
 } = {}): PublicCatalogProduct[] {
   const eligible = exportableCatalogItems(items, catalogId).filter(item => (!options.selectedIds || options.selectedIds.has(item.id))
     && (hasCatalogSalePrice(item) || options.includeUnpriced === true));
   if (!eligible.length) throw new Error('Selecciona al menos un artículo con precio de venta, o incluye los artículos sin precio.');
   if (eligible.length > CATALOG_EXPORT_MAX_ITEMS) throw new Error('El PDF admite hasta 2000 artículos. Selecciona una parte del catálogo para continuar.');
   return eligible.map(item => ({ code: text(item.sku), name: text(item.name), description: text(item.description),
-    brand: text(item.brand), origin: text(item.origin), unit: text(item.unit), salePrice: hasCatalogSalePrice(item) ? item.salePrice : null }));
+    brand: text(item.brand), origin: text(item.origin), unit: text(item.unit), salePrice: hasCatalogSalePrice(item) ? item.salePrice : null,
+    ...(options.photos?.has(item.id) ? { photo: options.photos.get(item.id) } : {}) }));
 }
 export function catalogExportDay(date: Date): string {
   if (!Number.isFinite(date.getTime())) throw new Error('La fecha del catálogo no es válida.');

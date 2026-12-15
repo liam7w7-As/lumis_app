@@ -6,6 +6,7 @@ import { inventorySource } from './assistantInventorySchema';
 const inventoryReference = z.object({ source: inventorySource, id: z.string().min(1).max(36), name: z.string().max(150) }).strict();
 
 export const assistantMemorySchema = z.object({
+  importId: z.string().uuid().optional(),
   selectedInventory: z.array(inventoryReference).max(16).optional(),
   lastInventory: z.object({ source: z.enum(['articles', 'reception', 'supplier_catalog', 'all']).nullable(), query: z.string().max(150).nullable(),
     message: z.string().max(350), status: z.enum(['found', 'empty', 'ready', 'needs_input']), products: z.array(inventoryReference).max(8) }).strict().optional(),

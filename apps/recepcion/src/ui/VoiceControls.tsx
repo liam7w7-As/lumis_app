@@ -29,7 +29,7 @@ export function VoiceSettings({ scale }: { scale: number }) {
     </View>
     <Text style={[styles.message, { fontSize: 14 * scale, color: colors.muted }]}>{!voice?.canRead && !voice?.canDictate
       ? 'Este dispositivo no tiene servicios de voz en español disponibles.'
-      : voice.canDictate ? 'Puedes dictar los campos y escuchar las pantallas. El dictado usa los idiomas disponibles en tu dispositivo.'
+      : voice.canDictate ? 'Pulsa Dictar, habla y vuelve a pulsar para terminar. El texto queda en el campo para revisarlo. Sin reconocimiento local de español, el dictado necesita internet.'
         : 'Puedes escuchar las pantallas. El dictado estará disponible en la aplicación instalada si el dispositivo lo admite.'}</Text>
     {!!error && <Text accessibilityLiveRegion="polite" style={styles.message}>{error}</Text>}
   </View>;
@@ -64,18 +64,18 @@ export function DictationButton({ id, label, scale, numeric, maxLength, onResult
 }) {
   const styles = useReceptionStyles(baseStyles);
   const voice = useReceptionVoice();
-  const motion = usePressMotion(disabled);
+  const motion = usePressMotion(disabled || !!voice?.processing);
   const cancel = voice?.cancel;
   useEffect(() => () => { cancel?.(); }, [cancel]);
   if (!voice?.enabled || !voice.canDictate || disabled) return null;
   const listening = voice.listening === id;
-  return <Pressable accessibilityRole="button" accessibilityLabel={`${listening ? 'Terminar dictado' : 'Dictar'} ${label}`}
+  return <Pressable accessibilityRole="button" accessibilityLabel={`${listening ? 'Terminar dictado' : 'Dictar'} ${label}`} disabled={voice.processing}
     accessibilityState={{ selected: listening }} style={styles.controlWrap} onPressIn={motion.onPressIn} onPressOut={motion.onPressOut}
     onPress={() => { void voice.dictate({ id, numeric, maxLength, onResult }); }}>
     <Animated.View style={[styles.control, listening && styles.active, { transform: [{ scale: motion.scale }] }]}>
       <Icon name={listening ? 'stop-circle-outline' : 'mic-outline'} size={18} />
       <Text accessibilityLiveRegion="polite" style={[styles.label, { fontSize: 13 * scale }]}>
-        {listening ? 'Escuchando… Terminar' : 'Dictar'}
+        {listening ? voice.processing ? 'Transcribiendo…' : 'Escuchando… Terminar' : 'Dictar'}
       </Text>
     </Animated.View>
   </Pressable>;
@@ -84,11 +84,11 @@ export function DictationButton({ id, label, scale, numeric, maxLength, onResult
 export function VoiceStatus() {
   const styles = useReceptionStyles(baseStyles);
   const voice = useReceptionVoice();
-  if (!voice?.enabled || !voice.message) return null;
+  if (!voice?.enabled || !voice.message && !voice.processing) return null;
   return <View style={styles.notice}>
-    <Text accessibilityLiveRegion="polite" style={styles.message}>{voice.message}</Text>
-    <Pressable accessibilityRole="button" accessibilityLabel="Cerrar aviso de voz" onPress={voice.dismissMessage} style={styles.close}>
-      <Text style={styles.label}>Entendido</Text>
+    <Text accessibilityLiveRegion="polite" style={styles.message}>{voice.processing ? 'Convirtiendo tu voz en texto…' : voice.message}</Text>
+    <Pressable accessibilityRole="button" accessibilityLabel={voice.processing ? 'Cancelar dictado' : 'Cerrar aviso de voz'} onPress={voice.processing ? voice.cancel : voice.dismissMessage} style={styles.close}>
+      <Text style={styles.label}>{voice.processing ? 'Cancelar' : 'Entendido'}</Text>
     </Pressable>
   </View>;
 }

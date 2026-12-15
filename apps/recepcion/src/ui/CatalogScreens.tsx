@@ -218,7 +218,7 @@ export function CatalogDetailScreen({ user, product, category, lots, suppliers, 
       <Title title={product.name} description={category?.name} scale={scale} onBack={onBack}
         readText={buildCatalogTechnicalSheet(product, category?.name)} />
       {statusNotice && <Notice tone="warning" message={statusNotice} scale={scale} />}
-      <ProductPhotoBox variant="detail">{renderPhoto(product, 'detail', Math.min(selectedPhoto, photoCount - 1))}</ProductPhotoBox>
+      <ProductPhotoBox variant="detail">{renderPhoto(product, 'detail', Math.max(0, Math.min(selectedPhoto, photoCount - 1)))}</ProductPhotoBox>
       {photoCount > 1 && <View style={styles.photoStrip}>
         {Array.from({ length: photoCount }, (_, index) => <Pressable key={index} accessibilityRole="button"
           accessibilityLabel={index ? `Ver foto ${index + 1}` : 'Ver portada'}

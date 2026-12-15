@@ -167,7 +167,9 @@ export function IntegratedReceptionProvider({ children }: { children: ReactNode 
   return <ReceptionHostProvider basePath="/recepcion" integrated colors={palette} businessName={session.business.nombre} currency={session.business.moneda}
     logoUri={logo?.identity === logoIdentity ? logo.dataUri : null}
     permissions={session.permissions} readOnly={session.readOnly} readSheet={reader} onOpenSettings={() => router.push('/settings')}>
-    <ReceptionVoiceProvider scope={identity}>{children}</ReceptionVoiceProvider>
+    <ReceptionVoiceProvider scope={identity} transcribe={async (base64, format, signal) => (await requestOnline<{ text: string }>('/api/voice/transcribe', {
+      method: 'POST', token: token!, signal, timeoutMs: 45000, body: { source: 'reception', base64, format },
+    })).data.text}>{children}</ReceptionVoiceProvider>
   </ReceptionHostProvider>;
 }
 

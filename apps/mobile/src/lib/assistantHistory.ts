@@ -13,6 +13,7 @@ export const ASSISTANT_CONTEXT_LIMIT = 7;
 export type ConversationTurn = AssistantChatTurn & { attachmentLabel?: string; context?: string };
 export type PendingAssistantWrite = { id: string; result: AssistantBusinessResult & { write: AssistantWrite } };
 export type AssistantThread = { id: string; title: string; turns: ConversationTurn[]; pendingBusiness?: PendingAssistantWrite;
+  importLocal?: import('../assistantImport/AssistantImportReader').AssistantImportLocalFile; importOperationId?: string;
   workflow?: AssistantWorkflow;
   memory?: AssistantMemory; changeId?: string; syncedChangeId?: string; syncedRevision?: number; updatedAt?: string };
 export type AssistantAppearance = 'mascot' | 'icon';
@@ -138,7 +139,8 @@ export async function syncAssistantHistory(scope: string, transport: AssistantHi
       const index = threads.findIndex(local => local.id === thread.id);
       if (index < 0) threads.push(fromRemote(thread));
       else if (threads[index].syncedChangeId && threads[index].changeId === threads[index].syncedChangeId && thread.revision > (threads[index].syncedRevision ?? 0)) {
-        threads[index] = { ...fromRemote(thread), pendingBusiness: threads[index].pendingBusiness, workflow: threads[index].workflow };
+        threads[index] = { ...fromRemote(thread), pendingBusiness: threads[index].pendingBusiness, workflow: threads[index].workflow,
+          importLocal: threads[index].importLocal, importOperationId: threads[index].importOperationId };
       }
     }
     return { ...current, activeId: current.activeId ?? (!current.threads.length ? remote.threads[0]?.id ?? null : null), threads: recentThreads(threads) };

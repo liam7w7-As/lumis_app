@@ -47,7 +47,7 @@ export async function prepareAssistantProductSheet(task: AssistantTask, read: As
   return { message: `Ficha comercial · ${product.name}`, sheet,
     lines: [sourceName(source), ...product.attributes.slice(0, 5).map(field => `${field.label}: ${field.value}`),
       includePrice ? 'Con precio de venta' + (options.price == null ? ' guardado.' : ' indicado solo para esta ficha.') : 'Sin precio de venta.',
-      photoSource === 'stored' ? 'Con la portada y las fotos guardadas de Recepción.' : photoSource === 'attached' ? 'Con la foto adjunta al chat.' : 'Sin foto del producto.',
+      photoSource === 'stored' ? source === 'reception' ? 'Con la portada y las fotos guardadas de Recepción.' : 'Con la foto guardada del artículo.' : photoSource === 'attached' ? 'Con la foto adjunta al chat.' : 'Sin foto del producto.',
       ...(sheet.note ? ['Nota: ' + sheet.note] : []),
     ] };
 }

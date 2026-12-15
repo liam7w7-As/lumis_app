@@ -18,6 +18,9 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
   let businessTools: AssistantBusinessTools | undefined;
   let appearance = 'mascot';
   let historySync = false;
+  let fileImports = false, pickedFiles = 0, importWrites = 0;
+  let importResponse: any;
+  let voiceTarget: { onResult(text: string): void } | undefined;
   let chatOverride: any;
   let cursor = 0;
   let scope = 'company-1:user-1';
@@ -30,6 +33,7 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
   const jsx = (type: unknown, props: any) => ({ type, props });
   const modules: Record<string, unknown> = {
     react: {
+      useSyncExternalStore: (_subscribe: unknown, snapshot: () => unknown) => snapshot(),
       useState(initial: unknown) {
         const index = cursor++;
         if (!(index in state)) state[index] = initial;
@@ -46,17 +50,30 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
     },
     'react/jsx-runtime': { jsx, jsxs: jsx },
     'react-native': Object.assign(Object.fromEntries(['View', 'Text', 'TextInput', 'Pressable', 'Image', 'ScrollView', 'ActivityIndicator', 'KeyboardAvoidingView'].map(name => [name, name])),
-      { Platform: { OS: 'android' }, Keyboard: { dismiss() {} }, StyleSheet: { create: (styles: unknown) => styles } }),
+      { Platform: { OS: 'android' }, AppState: { addEventListener: () => ({ remove() {} }) }, Keyboard: { dismiss() {} }, StyleSheet: { create: (styles: unknown) => styles } }),
     '@expo/vector-icons/Ionicons': { default: 'Icon', __esModule: true },
     'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) },
-    'expo-document-picker': {},
+    'expo-document-picker': { getDocumentAsync: async () => { pickedFiles++; return { canceled: false, assets: [{ uri: 'file:///original.pdf', name: 'Proveedor.pdf' }] }; } },
+    'expo-file-system': {},
+    '../supplierCatalog/scan/media': { selectCatalogPdf: async () => ({ uri: 'file:///private.pdf', name: 'Proveedor.pdf' }) },
+    '../assistantImport/AssistantImportReader': { AssistantImportReader: 'AssistantImportReader' },
+    '../assistantImport/AssistantImportReview': { AssistantImportReview: 'AssistantImportReview' },
+    '../../../recepcion/src/lib/useVoiceDictation': { useVoiceDictation: () => ({ available: true, listening: null, processing: false,
+      message: null, cancel() {}, dismissMessage() {}, dictate: async (target: typeof voiceTarget) => { voiceTarget = target; } }) },
     '../../../recepcion/src/lib/catalogPhoto': { pickCatalogPhoto: async () => photo },
     '../../../api/src/contracts/assistantChat': { assistantFirstName },
     '../../../api/src/contracts/assistantInventory': inventoryContracts,
     '../theme/ThemeContext': { useTheme: () => ({ colors: { primary: '#7355ff' } }) },
-    '../offline/runtime': { rememberAssistantProduct: async () => {} },
+    '../offline/runtime': { rememberAssistantProduct: async () => {}, refreshAssistantRecords: async () => {},
+      subscribeOffline: () => () => {}, offlineSnapshot: () => ({ online: true }) },
     '../lib/api': { ApiError: TestApiError, requestOnline: async (path: string, options: any) => {
-      requests.push(JSON.parse(JSON.stringify(options.body)));
+      requests.push(JSON.parse(JSON.stringify(options.body ?? {})));
+      if (path === '/api/assistant/imports') { importResponse.id = options.body.id; return { data: importResponse }; }
+      if (path.includes('/api/assistant/imports/')) {
+        if (path.endsWith('/confirm')) { importWrites++; importResponse = { ...importResponse, saved: { operationId: options.body.operationId, created: 1, updated: 0, kept: 0, lots: 1, catalogId: null } }; }
+        if (options.method === 'PATCH') importResponse = { ...importResponse, revision: importResponse.revision + 1, settings: { ...importResponse.settings, ...options.body.intent.settings } };
+        return { data: importResponse };
+      }
       if (path.endsWith('/product-sheet')) return { data: {} };
       if (path.endsWith('/products')) return { data: options.body.preview
         ? { state: 'review', name: 'Plafón', price: 12, candidates: [] }
@@ -95,7 +112,7 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
   const exports = load('../../apps/mobile/src/components/AssistantConversation.tsx', modules);
   const render = () => {
     cursor = 0;
-    const tree = exports.AssistantConversation({ visible: true, token: 'local', historyScope: scope, accountName: 'Ana Pérez', businessTools, onThreadChange() {},
+    const tree = exports.AssistantConversation({ visible: true, token: 'local', historyScope: scope, accountName: 'Ana Pérez', businessTools, fileImports, onThreadChange() {},
       appearance, historySync, onAppearanceChange: async (mode: string) => {
         await (modules['../lib/assistantHistory'] as any).saveAssistantAppearance(scope, mode);
         appearance = mode;
@@ -491,4 +508,47 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
   await settle();
   assert.equal(coversWritten, 1);
   assert.match(JSON.stringify(render()), /Portada actualizada/);
+
+  // Dictation only fills the composer; the user's send button starts the request.
+  newChat();
+  const beforeVoice = requests.length;
+  find('Dictar mensaje').props.onPress();
+  await settle();
+  assert.ok(voiceTarget);
+  voiceTarget.onResult('Busca lámparas en Recepción');
+  assert.equal(find('Mensaje al asistente').props.value, 'Busca lámparas en Recepción');
+  assert.equal(requests.length, beforeVoice);
+
+  // Header quick actions open the picker immediately, without a supplier form.
+  fileImports = true;
+  importResponse = { id: '', mode: 'purchase', sourceName: 'Proveedor.pdf', revision: 1, total: 0, included: 0,
+    photos: 0, duplicateCount: 0, pending: 0, rows: [], issues: ['Elige destino'], complete: false, partial: false,
+    nextPage: 1, saved: null, ready: false, page: 1, pageSize: 20, targetCurrency: 'Bs.',
+    settings: { destination: null, supplierName: '', catalogName: 'Proveedor', currency: 'Bs.', receivedOn: '2026-12-15', categoryName: 'Importados', catalogId: null, pricing: null, mergeRepeated: false } };
+  find('Compras: subir archivo').props.onPress();
+  await settle(); await settle();
+  assert.equal(pickedFiles, 1);
+  assert.equal(importWrites, 0);
+  assert.ok(nodes(render()).find(node => node.type === 'AssistantImportReader'));
+  assert.equal(nodes(render()).find(node => node.type === 'AssistantImportReview').props.review.settings.destination, null);
+  importResponse = { ...importResponse, complete: true, total: 1, photos: 1 };
+  nodes(render()).find(node => node.type === 'AssistantImportReader').props.onFinished();
+  await settle(); await settle();
+  assert.match(JSON.stringify(render()), /Artículos, Mi catálogo o Recepción/);
+  chatOverride = { text: 'Prepararé el registro en Recepción con sus lotes.', action: 'none', exportPdf: false, pricing: null,
+    fileImport: { settings: { destination: 'reception', supplierName: 'Proveedor X' } } };
+  find('Mensaje al asistente').props.onChangeText('En Recepción, el proveedor es Proveedor X');
+  find('Enviar mensaje').props.onPress();
+  await settle();
+  const importRequest = requests.findLast(body => body.fileImports);
+  assert.equal(importRequest.importId, importResponse.id);
+  assert.equal(importRequest.memory.importId, importResponse.id);
+  assert.equal(nodes(render()).find(node => node.type === 'AssistantImportReview').props.review.settings.destination, 'reception');
+  assert.equal(importWrites, 0, 'Conversar modifica el borrador, no escribe el inventario.');
+  importResponse = { ...importResponse, ready: true, issues: [] };
+  await remount(); render(); await settle();
+  nodes(render()).find(node => node.type === 'AssistantImportReview').props.onConfirm();
+  await settle(); await settle();
+  assert.equal(importWrites, 1);
+  assert.match(JSON.stringify(render()), /Guardado confirmado/);
 });

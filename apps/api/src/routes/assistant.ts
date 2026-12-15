@@ -13,6 +13,8 @@ import { assistantBusinessRouter } from './assistantBusiness';
 import { assistantHistoryRouter } from './assistantHistory';
 import { searchAssistantArticles } from '../lib/assistantArticleSearch';
 import { searchAssistantInventory } from '../lib/assistantInventory';
+import { assistantImportsRouter } from './assistantImports';
+import { readAssistantImport } from '../lib/assistantImports';
 
 const productColumns = 'id,name,price,description,stock,unit,codigo_interno AS codigoInterno,marca,procedencia';
 
@@ -30,6 +32,7 @@ export function createAssistantRouter(reader?: ReceptionSheetReader, chat: Assis
   router.use(authenticateUser);
   router.use('/tasks', assistantBusinessRouter);
   router.use('/history', assistantHistoryRouter);
+  router.use('/imports', assistantImportsRouter);
   const chatUsage = new Map<string, { start: number; count: number; running: boolean }>();
   router.post('/chat', async (req: AuthRequest, res, next) => {
     let usage: { start: number; count: number; running: boolean } | undefined;
@@ -61,16 +64,18 @@ export function createAssistantRouter(reader?: ReceptionSheetReader, chat: Assis
         },
         ...(input.inventoryTools ? { searchProducts: (search: import('../contracts/assistantInventory').AssistantInventorySearch) =>
           searchAssistantInventory({ businessId: businessId!, userId: userId! }, search) } : {}),
+        ...(canImport && input.fileImports && input.importId ? { readImport: (page: number, query: string) =>
+          readAssistantImport({ businessId: businessId!, userId: userId! }, input.importId!, page, query) } : {}),
       } : undefined);
       await assertAssistantBeta(userId!, businessId!);
-      res.json(validateAssistantReply(reply, canImport, input.businessTools, input.documentTools, input.productSheets, input.workflows, input.inventoryTools));
+      res.json(validateAssistantReply(reply, canImport, input.businessTools, input.documentTools, input.productSheets, input.workflows, input.inventoryTools, input.fileImports));
     } catch (error) { next(error); }
     finally { if (usage) usage.running = false; }
   });
   router.get('/access', async (req: AuthRequest, res, next) => {
     try {
       const enabled = await assistantBetaEnabled(req.userId!, req.businessId!);
-      res.json({ enabled, ...(req.query.capabilities === '1' && enabled ? { businessTools: true, historySync: true, documentTools: true, productSheets: true, workflows: true, inventoryTools: true } : {}) });
+      res.json({ enabled, ...(req.query.capabilities === '1' && enabled ? { businessTools: true, historySync: true, documentTools: true, productSheets: true, workflows: true, inventoryTools: true, fileImports: true, voice: true } : {}) });
     } catch (error) { next(error); }
   });
   router.use('/product-sheet', createReceptionModuleScanRouter(reader ?? readAssistantProductPhoto, true));

@@ -1,0 +1,14 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import type { AuthRequest } from '../middlewares/requireAuth';
+import { beginAssistantImport,appendAssistantImport,completeAssistantImport,readAssistantImport,updateAssistantImport,saveAssistantImport,importPhoto } from '../lib/assistantImports';
+const id=z.string().uuid().transform(value=>value.toLowerCase());
+const actor=(req:AuthRequest)=>({businessId:req.businessId!,userId:req.userId!});
+export const assistantImportsRouter=Router();
+assistantImportsRouter.post('/',async(req:AuthRequest,res,next)=>{try{res.json(await beginAssistantImport(actor(req),req.body));}catch(error){next(error);}});
+assistantImportsRouter.get('/:id',async(req:AuthRequest,res,next)=>{try{const query=z.object({page:z.coerce.number().int().min(1).max(100).default(1),query:z.string().max(150).default('')}).strict().parse(req.query);res.json(await readAssistantImport(actor(req),id.parse(req.params.id),query.page,query.query));}catch(error){next(error);}});
+assistantImportsRouter.post('/:id/rows',async(req:AuthRequest,res,next)=>{try{res.json(await appendAssistantImport(actor(req),id.parse(req.params.id),req.body));}catch(error){next(error);}});
+assistantImportsRouter.post('/:id/progress',async(req:AuthRequest,res,next)=>{try{res.json(await completeAssistantImport(actor(req),id.parse(req.params.id),req.body));}catch(error){next(error);}});
+assistantImportsRouter.patch('/:id',async(req:AuthRequest,res,next)=>{try{res.json(await updateAssistantImport(actor(req),id.parse(req.params.id),req.body));}catch(error){next(error);}});
+assistantImportsRouter.post('/:id/confirm',async(req:AuthRequest,res,next)=>{try{res.json(await saveAssistantImport(actor(req),id.parse(req.params.id),req.body));}catch(error){next(error);}});
+assistantImportsRouter.get('/:id/photos/:rowId',async(req:AuthRequest,res,next)=>{try{res.setHeader('Cache-Control','no-store');res.json({base64:(await importPhoto(actor(req),id.parse(req.params.id),id.parse(req.params.rowId))).toString('base64')});}catch(error){next(error);}});

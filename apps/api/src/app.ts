@@ -17,6 +17,10 @@ import { recepcionRouter, receptionScanRouter } from './routes/recepcion';
 import { receptionModuleRouter } from './routes/receptionModule';
 import { supplierCatalogRouter } from './routes/supplierCatalog';
 import { createSupplierCatalogScanRouter } from './routes/supplierCatalogScan';
+import { readAssistantImportPage } from './lib/assistantImportVision';
+import { productMediaRouter } from './routes/productMedia';
+import { createVoiceRouter } from './routes/voice';
+import type { VoiceTranscriber } from './lib/voiceTranscription';
 import type { SupplierCatalogImageReader } from './lib/supplierCatalogVision';
 import { createReceptionModuleScanRouter } from './routes/receptionModuleScan';
 import type { ReceptionSheetReader } from './lib/recepcionVision';
@@ -32,7 +36,7 @@ import type { QuoteImageReader } from './lib/quoteVision';
 import { offlineSync } from './middlewares/offlineSync';
 import { requestShapeLimits } from './middlewares/requestShapeLimits';
 
-export function createApp(options: { quoteImageReader?: QuoteImageReader; receptionSheetReader?: ReceptionSheetReader; supplierCatalogImageReader?: SupplierCatalogImageReader; assistantChatReader?: AssistantChatReader } = {}) {
+export function createApp(options: { quoteImageReader?: QuoteImageReader; receptionSheetReader?: ReceptionSheetReader; supplierCatalogImageReader?: SupplierCatalogImageReader; assistantChatReader?: AssistantChatReader; voiceTranscriber?: VoiceTranscriber } = {}) {
   const app = express();
   app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
   app.use(cors({ origin: config.corsOrigin, exposedHeaders: ['X-Lumis-Offline-Version', 'X-Lumis-Document-Version', 'X-Lumis-Operation-Replayed'] }));
@@ -44,6 +48,9 @@ export function createApp(options: { quoteImageReader?: QuoteImageReader; recept
   app.use('/api/quotes/scan', express.json({ limit: '12mb' }));
   app.use('/api/catalog', express.json({ limit: '6mb' }));
   app.use('/api/assistant/catalog-scan', express.json({ limit: '3mb' }));
+  app.use('/api/assistant/import-scan', express.json({ limit: '3mb' }));
+  app.use('/api/assistant/imports', express.json({ limit: '6mb' }));
+  app.use('/api/voice', express.json({ limit: '2mb' }));
   app.use(['/api/modules/recepcion/catalog/sync', '/api/recepcion/catalog/sync'], express.json({ limit: '5mb' }));
   app.use(express.json({ limit: '1mb' }));
   app.use('/api', requestShapeLimits);
@@ -61,7 +68,10 @@ export function createApp(options: { quoteImageReader?: QuoteImageReader; recept
   app.use('/api/clients', clientsRouter);
   app.use('/api/dashboard', dashboardRouter);
   app.use('/api/products', productsRouter);
+  app.use('/api/product-media', productMediaRouter);
+  app.use('/api/voice', createVoiceRouter(options.voiceTranscriber));
   app.use('/api/assistant/catalog-scan', createSupplierCatalogScanRouter(options.supplierCatalogImageReader, true));
+  app.use('/api/assistant/import-scan', createSupplierCatalogScanRouter(options.supplierCatalogImageReader ?? readAssistantImportPage, true, true));
   app.use('/api/assistant', createAssistantRouter(options.receptionSheetReader, options.assistantChatReader));
   app.use('/api/catalog/scan', createSupplierCatalogScanRouter(options.supplierCatalogImageReader));
   app.use('/api/catalog', supplierCatalogRouter);

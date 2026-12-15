@@ -3,6 +3,7 @@ import type { AssistantDocumentIntent } from './assistantDocuments';
 import type { AssistantProductSheetIntent } from './assistantProductSheet';
 import type { AssistantWorkflowStep } from './assistantWorkflow';
 import type { AssistantInventoryIntent } from './assistantInventory';
+import type { AssistantImportIntent } from './assistantImport';
 
 export type AssistantAttachmentKind = 'photo' | 'pdf' | 'excel';
 export type AssistantChatTurn = { role: 'user' | 'assistant'; text: string };
@@ -26,6 +27,7 @@ export type AssistantTask = {
   inventory?: AssistantInventoryIntent | null;
 };
 export type AssistantChatReply = {
+  fileImport?: AssistantImportIntent;
   nextSteps?: AssistantWorkflowStep[];
   cancelTask?: boolean;
   text: string;

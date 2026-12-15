@@ -25,25 +25,25 @@ const canonicalId = (source: AssistantInventorySource, id: string) => {
   return id.toLowerCase();
 };
 
-function statement(source: AssistantInventorySource) {
+export function inventoryStatement(source: AssistantInventorySource) {
   if (source === 'articles') return {
-    from: 'products i',
-    fields: "i.id,i.name,i.description,i.unit,i.price AS salePrice,i.codigo_interno AS code,i.marca AS brand,i.procedencia AS origin,NULL AS containerId,NULL AS containerName,NULL AS photoVersion,0 AS photoCount,0 AS parentVersion",
+    from: "products i LEFT JOIN product_media m ON m.business_id=i.business_id AND m.source='articles' AND m.product_id=i.id",
+    fields: "i.id,i.name,i.description,i.unit,i.price AS salePrice,i.codigo_interno AS code,i.marca AS brand,i.procedencia AS origin,NULL AS containerId,NULL AS containerName,m.version AS photoVersion,CASE WHEN OCTET_LENGTH(m.photo)>0 THEN 1 ELSE 0 END AS photoCount,0 AS parentVersion",
     search: "CONCAT_WS(' ',i.name,i.description,i.codigo_interno,i.marca,i.procedencia,i.unit)",
   };
   if (source === 'reception') return {
     from: 'recepcion_products i JOIN recepcion_categories c ON c.business_id=i.business_id AND c.id=i.category_id',
-    fields: "i.id,i.name,i.description,i.unit,i.sale_price AS salePrice,'' AS code,'' AS brand,'' AS origin,c.id AS containerId,c.name AS containerName,i.photo_version AS photoVersion,1+COALESCE(JSON_LENGTH(i.additional_photos),0) AS photoCount,0 AS parentVersion",
-    search: "CONCAT_WS(' ',i.name,i.subtitle,i.description,i.unit,c.name)",
+    fields: "i.id,i.name,i.description,i.unit,i.sale_price AS salePrice,i.sku AS code,i.brand,i.origin,c.id AS containerId,c.name AS containerName,i.photo_version AS photoVersion,(CASE WHEN OCTET_LENGTH(i.photo)>0 THEN 1 ELSE 0 END)+COALESCE(JSON_LENGTH(i.additional_photos),0) AS photoCount,0 AS parentVersion",
+    search: "CONCAT_WS(' ',i.name,i.sku,i.subtitle,i.description,i.unit,i.brand,i.origin,c.name)",
   };
   return {
-    from: 'supplier_catalog_items i JOIN supplier_catalogs c ON c.business_id=i.business_id AND c.id=i.catalog_id JOIN supplier_catalog_suppliers s ON s.business_id=c.business_id AND s.id=c.supplier_id',
-    fields: "i.id,i.name,i.description,i.unit,i.sale_price AS salePrice,i.supplier_price AS supplierPrice,i.sku AS code,i.brand,i.origin,c.id AS containerId,CONCAT(c.name,' · ',s.name) AS containerName,NULL AS photoVersion,0 AS photoCount,c.version AS parentVersion,c.currency,i.pricing_rule AS pricingRule",
+    from: "supplier_catalog_items i JOIN supplier_catalogs c ON c.business_id=i.business_id AND c.id=i.catalog_id JOIN supplier_catalog_suppliers s ON s.business_id=c.business_id AND s.id=c.supplier_id LEFT JOIN product_media m ON m.business_id=i.business_id AND m.source='supplier_catalog' AND m.product_id=i.id",
+    fields: "i.id,i.name,i.description,i.unit,i.sale_price AS salePrice,i.supplier_price AS supplierPrice,i.sku AS code,i.brand,i.origin,c.id AS containerId,CONCAT(c.name,' · ',s.name) AS containerName,m.version AS photoVersion,CASE WHEN OCTET_LENGTH(m.photo)>0 THEN 1 ELSE 0 END AS photoCount,c.version AS parentVersion,c.currency,i.pricing_rule AS pricingRule",
     search: "CONCAT_WS(' ',i.name,i.sku,i.description,i.unit,i.brand,i.origin,c.name,s.name)",
   };
 }
 
-function product(source: AssistantInventorySource, row: RowDataPacket, prices: boolean, currency: string): AssistantInventoryProduct {
+export function inventoryProduct(source: AssistantInventorySource, row: RowDataPacket, prices: boolean, currency: string): AssistantInventoryProduct {
   const data = {
     source, id: String(row.id), name: String(row.name), description: row.description ?? '', unit: row.unit ?? 'Unidad',
     code: row.code ?? '', brand: row.brand ?? '', origin: row.origin ?? '',
@@ -77,7 +77,7 @@ export async function searchAssistantInventory(actor: Actor, raw: unknown, pageS
     const groups: AssistantInventoryPage['groups'] = [], products: AssistantInventoryProduct[] = [];
     for (const source of input.source === 'all' ? assistantInventorySources : [input.source]) {
       if (source === 'reception' && !reception) { groups.push({ source, total: 0, available: false }); continue; }
-      const spec = statement(source), params: unknown[] = [actor.businessId];
+      const spec = inventoryStatement(source), params: unknown[] = [actor.businessId];
       let where = 'i.business_id=?' + (source === 'supplier_catalog' ? ' AND i.active=1' : '');
       for (const term of input.query.split(/\s+/).filter(Boolean).slice(0, 8)) {
         where += ` AND ${spec.search} COLLATE utf8mb4_unicode_ci LIKE ? ESCAPE '!'`; params.push(literal(term));
@@ -95,7 +95,7 @@ export async function searchAssistantInventory(actor: Actor, raw: unknown, pageS
       const [rows] = await connection.query<RowDataPacket[]>('SELECT ' + spec.fields + ' FROM ' + spec.from + ' WHERE ' + where +
         ' ORDER BY i.name,i.id LIMIT ? OFFSET ?', [...params, pageSize, (input.page - 1) * pageSize]);
       groups.push({ source, total: Number(totals.total), available: true });
-      products.push(...rows.map(row => product(source, row, source === 'reception' ? reception?.role === 'admin' : source !== 'supplier_catalog' || account.role === 'admin', business?.moneda ?? 'Bs.')));
+      products.push(...rows.map(row => inventoryProduct(source, row, source === 'reception' ? reception?.role === 'admin' : source !== 'supplier_catalog' || account.role === 'admin', business?.moneda ?? 'Bs.')));
     }
     await connection.commit();
     return { products, groups, page: input.page, pageSize, more: groups.some(group => input.page * pageSize < group.total) };
@@ -106,8 +106,8 @@ export async function searchAssistantInventory(actor: Actor, raw: unknown, pageS
 function checkPatch(change: AssistantInventoryChange) {
   const { patch, source } = change;
   if (source !== 'supplier_catalog' && patch.supplierPrice !== undefined) throw badRequest('El precio de proveedor pertenece a Mi catálogo. En Recepción los costos se registran por lote.');
-  if (source === 'reception' && [patch.code, patch.brand, patch.origin].some(value => value !== undefined)) throw badRequest('Código, marca y procedencia pertenecen a Artículos o Mi catálogo.');
   if (source === 'reception' && patch.name !== undefined && patch.name.length > 120) throw badRequest('El nombre en Recepción admite hasta 120 caracteres.');
+  if (source === 'articles' && patch.code !== undefined && patch.code.length > 50) throw badRequest('El código de Artículos admite hasta 50 caracteres.');
   if (source !== 'reception' && patch.description !== undefined && patch.description.length > 1000) throw badRequest('La descripción admite hasta 1000 caracteres.');
   if (source !== 'reception' && (patch.coverIndex !== undefined || patch.useAttachedCover || change.photoBase64)) throw badRequest('El cambio de portada pertenece a Recepción.');
   if (!!change.photoBase64 !== !!patch.useAttachedCover) throw badRequest('Adjunta la foto que quieres usar de portada.');
@@ -118,7 +118,7 @@ function checkPatch(change: AssistantInventoryChange) {
 }
 
 async function lockProduct(connection: PoolConnection, actor: Actor, source: AssistantInventorySource, id: string) {
-  const spec = statement(source);
+  const spec = inventoryStatement(source);
   if (source === 'supplier_catalog') {
     const [[item]] = await connection.query<RowDataPacket[]>('SELECT catalog_id FROM supplier_catalog_items WHERE business_id=? AND id=?', [actor.businessId, id]);
     if (!item) throw notFound('El producto ya no está disponible en esta empresa.');
@@ -162,7 +162,7 @@ export async function changeAssistantInventory(actor: Actor, raw: unknown) {
     const locked = [];
     for (const change of changes) {
       const row = await lockProduct(connection, actor, change.source, change.id);
-      if (product(change.source, row, true, business?.moneda ?? 'Bs.').version !== change.version)
+      if (inventoryProduct(change.source, row, true, business?.moneda ?? 'Bs.').version !== change.version)
         throw conflict('El producto o su catálogo cambió desde la revisión. Vuelve a consultar antes de confirmar.');
       if (change.patch.coverIndex !== undefined && change.patch.coverIndex >= Number(row.photoCount)) throw badRequest('Esa foto no existe en la galería del producto.');
       locked.push({ change, row });
@@ -181,11 +181,11 @@ export async function changeAssistantInventory(actor: Actor, raw: unknown) {
         catalogs.add(row.containerId);
       }
       if (source === 'reception' && (patch.coverIndex !== undefined || patch.useAttachedCover)) {
-        const extras = row.additional_photos ? json<string[]>(row.additional_photos) : [];
+        const extras = (row.additional_photos ? json<string[]>(row.additional_photos) : []).filter(photo => typeof photo === 'string' && !!photo);
         let cover: Buffer = row.photo;
         if (patch.useAttachedCover) {
           cover = Buffer.from(change.photoBase64!, 'base64');
-          if (extras.length < 5) extras.unshift(row.photo.toString('base64'));
+          if (extras.length < 5 && Buffer.isBuffer(row.photo) && row.photo.length) extras.unshift(row.photo.toString('base64'));
         }
         else if (patch.coverIndex! > 0) { const index = patch.coverIndex! - 1; cover = Buffer.from(extras[index], 'base64'); extras[index] = row.photo.toString('base64'); }
         sets.push('photo=?', 'additional_photos=?', 'photo_version=?'); values.push(cover, JSON.stringify(extras), input.operationId);

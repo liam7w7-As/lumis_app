@@ -11,10 +11,15 @@ const price = z.number().finite().min(0).max(9999999999.99)
 export const supplierCatalogScannedItemSchema = z.object({
   name: optionalText(150), sku: optionalText(80), description: optionalText(1000, true),
   unit: optionalText(20), brand: optionalText(100), origin: optionalText(100), supplierPrice: price, salePrice: price,
+  quantity: z.number().finite().min(0).max(999999999.999).refine(value => Number(value.toFixed(3)) === value).nullable().optional(),
+  imageBox: z.object({left:z.number().min(0).max(1),top:z.number().min(0).max(1),width:z.number().positive().max(1),height:z.number().positive().max(1)}).strict()
+    .refine(box=>box.left+box.width<=1.001&&box.top+box.height<=1.001).nullable().optional(),
 }).strict();
 const pageSchema = z.object({ complete: z.literal(true),
-  items: z.array(supplierCatalogScannedItemSchema).min(1).max(SUPPLIER_CATALOG_SCAN_LIMITS.pageRows),
+  items: z.array(supplierCatalogScannedItemSchema).max(SUPPLIER_CATALOG_SCAN_LIMITS.pageRows),
   warnings: z.array(z.string().trim().max(300)).max(10),
+  supplierName: optionalText(150).optional(),currency:optionalText(10).optional(),documentDate:z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
+    .refine(value => { const date = new Date(value + 'T00:00:00Z'); return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value; }).nullable().optional(),
 }).strict();
 export const incompleteSupplierCatalogScan = () => new ApiError(422,
   'No se completó la lectura de esta página. No se añadió ningún artículo ni se descontó un escaneo. Divide la página en imágenes de hasta 100 productos o usa una imagen más nítida.',
@@ -23,13 +28,13 @@ const unreadable = () => new ApiError(422,
   'No se identificaron productos claros en esta página. Usa una foto más nítida o revisa otra página. No se descontó un escaneo.', 'SCAN_UNREADABLE');
 
 /** Also validate injected readers and persisted receipts; missing completion must never publish a partial page. */
-export function parseSupplierCatalogScanPage(value: unknown): SupplierCatalogScanPage {
+export function parseSupplierCatalogScanPage(value: unknown, allowEmptyPage = false): SupplierCatalogScanPage {
   if (!value || typeof value !== 'object' || (value as { complete?: unknown }).complete !== true
     || Array.isArray((value as { items?: unknown }).items) && (value as { items: unknown[] }).items.length > SUPPLIER_CATALOG_SCAN_LIMITS.pageRows) {
     throw incompleteSupplierCatalogScan();
   }
   const parsed = pageSchema.safeParse(value);
-  if (!parsed.success || !parsed.data.items.some(item => item.name || item.sku || item.description || item.brand || item.origin
+  if (!parsed.success || !(allowEmptyPage && parsed.data.items.length === 0) && !parsed.data.items.some(item => item.name || item.sku || item.description || item.brand || item.origin
     || item.supplierPrice !== null || item.salePrice !== null)) throw unreadable();
   return parsed.data;
 }

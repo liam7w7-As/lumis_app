@@ -5,7 +5,8 @@ import * as Sharing from 'expo-sharing';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { SupplierCatalog, SupplierCatalogItem } from '../../../../api/src/contracts/supplierCatalog';
 import type { Business } from '../../lib/api';
-import { mediaUrl } from '../../lib/api';
+import { mediaUrl, requestOnline } from '../../lib/api';
+import { loadCatalogExportPhotos } from './photos';
 import { useBusiness } from '../../context/BusinessContext';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../theme/ThemeContext';
@@ -83,7 +84,13 @@ function ExportSession({ catalog, items, business, token, onClose, automatic = f
     try {
       if (authorize) await authorize();
       if (!active()) return;
-      const products = publicCatalogProducts(items, catalog.id, automatic ? { includeUnpriced: true } : { selectedIds: selected, includeUnpriced });
+      const options = automatic ? { includeUnpriced: true } : { selectedIds: selected, includeUnpriced };
+      // Validate the selection before downloading any protected product photos.
+      publicCatalogProducts(items, catalog.id, options);
+      const photos = await loadCatalogExportPhotos(items.filter(item => item.catalogId === catalog.id && item.active !== false
+        && (automatic || selected.has(item.id)) && (hasCatalogSalePrice(item) || options.includeUnpriced)),
+      async path => (await requestOnline<{ base64: string; version: string }>(path, { token, timeoutMs: 10000 })).data, active);
+      const products = publicCatalogProducts(items, catalog.id, { ...options, photos });
       const date = new Date();
       const [fonts, images] = await Promise.all([loadDocFonts(), loadDocImages({ token, logoUrl: mediaUrl(business.logo_url), includeSeal: false })]);
       if (!active()) return;

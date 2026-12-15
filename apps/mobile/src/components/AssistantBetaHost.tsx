@@ -5,7 +5,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router, usePathname } from 'expo-router';
 import { useAuth } from '../context/AuthContext';
-import { useMoney } from '../context/BusinessContext';
+import { useBusiness, useMoney } from '../context/BusinessContext';
 import { useTheme } from '../theme/ThemeContext';
 import { requestOnline, ApiError } from '../lib/api';
 import { API_URL, IS_NOVALED } from '../lib/backend';
@@ -42,6 +42,7 @@ function AssistantAccess({ token, historyScope }: { token: string; historyScope:
   const [sheetsEnabled, setSheetsEnabled] = useState(false);
   const [workflowsEnabled, setWorkflowsEnabled] = useState(false);
   const [inventoryEnabled, setInventoryEnabled] = useState(false);
+  const [importsEnabled, setImportsEnabled] = useState(false);
   const [historySync, setHistorySync] = useState(false);
   const [appearance, setAppearance] = useState<AssistantAppearance>('mascot');
   const [open, setOpen] = useState(false);
@@ -53,6 +54,7 @@ function AssistantAccess({ token, historyScope }: { token: string; historyScope:
   const { canManage, snapshot, refresh: refreshSupplier, pendingCount: supplierPending } = useSupplierCatalog();
   const { refresh: refreshReception, pendingCount: receptionPending } = useReceptionCatalog();
   const money = useMoney();
+  const { business: company } = useBusiness();
   const [exportPdf, setExportPdf] = useState(false);
   const [pricing, setPricing] = useState<CatalogPricingRule | undefined>();
   const catalogForExport = snapshot.catalogs.find(catalog => catalog.id === savedCatalog);
@@ -67,9 +69,10 @@ function AssistantAccess({ token, historyScope }: { token: string; historyScope:
       let productSheets = false;
       let workflows = false;
       let inventoryTools = false;
+      let fileImports = false;
       let historyEnabled = false;
       try {
-        const { data } = await requestOnline<{ enabled: boolean; businessTools?: boolean; historySync?: boolean; documentTools?: boolean; productSheets?: boolean; workflows?: boolean; inventoryTools?: boolean }>(endpoint + '/access?capabilities=1', {
+        const { data } = await requestOnline<{ enabled: boolean; businessTools?: boolean; historySync?: boolean; documentTools?: boolean; productSheets?: boolean; workflows?: boolean; inventoryTools?: boolean; fileImports?: boolean }>(endpoint + '/access?capabilities=1', {
           token, timeoutMs: 6000, signal: controller.signal,
         });
         allowed = data?.enabled === true;
@@ -78,6 +81,7 @@ function AssistantAccess({ token, historyScope }: { token: string; historyScope:
         productSheets = data?.productSheets === true;
         workflows = data?.workflows === true;
         inventoryTools = data?.inventoryTools === true;
+        fileImports = data?.fileImports === true;
         historyEnabled = data?.historySync === true;
       } catch (error) {
         if (!(error instanceof ApiError) || ![401, 403, 404].includes(error.status)) return false;
@@ -90,6 +94,7 @@ function AssistantAccess({ token, historyScope }: { token: string; historyScope:
       setSheetsEnabled(allowed && productSheets);
       setWorkflowsEnabled(allowed && workflows && businessTools && documentTools && productSheets);
       setInventoryEnabled(allowed && inventoryTools && businessTools);
+      setImportsEnabled(allowed && fileImports && user?.role === 'admin');
       setHistorySync(allowed && historyEnabled);
       if (!allowed) { setOpen(false); setTaskAttachment(null); setSavedCatalog(null); }
       return allowed;
@@ -98,7 +103,7 @@ function AssistantAccess({ token, historyScope }: { token: string; historyScope:
     });
     verification.current = { controller, result };
     return result;
-  }, [token]);
+  }, [token, user?.role]);
   useEffect(() => {
     let active = true;
     void loadAssistantHistory(historyScope).then(saved => {
@@ -127,6 +132,10 @@ function AssistantAccess({ token, historyScope }: { token: string; historyScope:
       {appearance === 'mascot' ? <AssistantMascot size={46} /> : <Ionicons name="chatbubble-ellipses-outline" size={23} color={colors.onPrimary} />}
     </Pressable>
     <AssistantConversation visible={open} token={token} historyScope={historyScope} accountName={user?.name} historySync={historySync}
+      fileImports={importsEnabled} currency={company?.moneda ?? 'Bs.'} onImportExport={catalogId => { setSavedCatalog(catalogId); setExportPdf(true); }} onImportSaved={(source, catalogId) => {
+        if (source === 'reception') void refreshReception().catch(() => {});
+        if (source === 'supplier_catalog') { void refreshSupplier().catch(() => {}); setSavedCatalog(catalogId); }
+      }}
       appearance={appearance} onAppearanceChange={async mode => {
         await saveAssistantAppearance(historyScope, mode);
         setAppearance(mode);

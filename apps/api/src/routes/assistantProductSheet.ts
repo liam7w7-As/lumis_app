@@ -63,18 +63,18 @@ assistantProductSheetRouter.get('/product-sheet', async (req: AuthRequest, res, 
     let product: ProductSheetRecord;
     if (input.source === 'products') {
       const [rows] = await connection.query<RowDataPacket[]>(
-        'SELECT id,name,description,price,unit,codigo_interno,marca,procedencia FROM products WHERE business_id=? AND id=?', [req.businessId, id]);
+        "SELECT p.id,p.name,p.description,p.price,p.unit,p.codigo_interno,p.marca,p.procedencia,m.version AS photo_version FROM products p LEFT JOIN product_media m ON m.business_id=p.business_id AND m.source='articles' AND m.product_id=p.id WHERE p.business_id=? AND p.id=?", [req.businessId, id]);
       const row = rows[0];
       if (!row) throw notFound('No encontré ese artículo en tu empresa.');
       product = { source: 'products', id, name: row.name, subtitle: '', description: row.description ?? '', unit: row.unit,
         price: Number(row.price), attributes: [
           { label: 'Código', value: row.codigo_interno }, { label: 'Marca', value: row.marca }, { label: 'Procedencia', value: row.procedencia },
-        ].filter(field => typeof field.value === 'string' && field.value.trim()), finishes: [], tones: [], photoCount: 0, photoVersion: null };
+        ].filter(field => typeof field.value === 'string' && field.value.trim()), finishes: [], tones: [], photoCount: row.photo_version ? 1 : 0, photoVersion: row.photo_version ?? null };
     } else {
       const member = await authorizeReceptionCatalog(connection, req.userId!, req.businessId!, membership!.member.id);
       const [rows] = await connection.query<RowDataPacket[]>(
         `SELECT p.id,p.name,p.subtitle,p.description,p.unit,p.measurements,p.sizes,p.finishes,p.tones,p.sale_price,p.photo_version,
-          1+COALESCE(JSON_LENGTH(p.additional_photos),0) AS photo_count,c.name AS category
+          (CASE WHEN OCTET_LENGTH(p.photo)>0 THEN 1 ELSE 0 END)+COALESCE(JSON_LENGTH(p.additional_photos),0) AS photo_count,c.name AS category
          FROM recepcion_products p LEFT JOIN recepcion_categories c ON c.id=p.category_id AND c.business_id=p.business_id WHERE p.business_id=? AND p.id=?`, [req.businessId, id]);
       const row = rows[0];
       if (!row) throw notFound('No encontré ese producto de Recepción en tu empresa.');

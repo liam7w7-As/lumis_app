@@ -44,6 +44,8 @@ export interface SupplierCatalogItemInput {
 }
 /** Cost is omitted from seller responses and must never enter that user's cache. */
 export interface SupplierCatalogItem extends Omit<SupplierCatalogItemInput, 'supplierPrice' | 'pricingRule'> {
+  /** Imported product photo reference; image bytes are fetched separately. */
+  photoVersion?: string;
   supplierPrice?: number | null;
   pricingRule?: CatalogPricingRule | null;
 }

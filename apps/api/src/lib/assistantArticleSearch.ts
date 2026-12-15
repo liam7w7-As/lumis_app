@@ -14,6 +14,7 @@ export type AssistantArticleSearchResult = {
     description: string | null; stock: number; marca: string | null; procedencia: string | null }[];
 };
 export type AssistantChatTools = {
+  readImport?(page: number, query: string): Promise<import('../contracts/assistantImport').AssistantImportReview>;
   searchArticles(input: AssistantArticleSearchInput): Promise<AssistantArticleSearchResult>;
   searchProducts?(input: AssistantInventorySearch): Promise<AssistantInventoryPage>;
 };

@@ -1,13 +1,14 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ActivityIndicator, Image, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { ActivityIndicator, AppState, Image, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as DocumentPicker from 'expo-document-picker';
+import { Directory, File, Paths } from 'expo-file-system';
 import { pickCatalogPhoto } from '../../../recepcion/src/lib/catalogPhoto';
 import { assistantFirstName, type AssistantChatReply, type AssistantTask } from '../../../api/src/contracts/assistantChat';
 import { useTheme } from '../theme/ThemeContext';
 import { ApiError, requestOnline, type Product } from '../lib/api';
-import { rememberAssistantProduct } from '../offline/runtime';
+import { rememberAssistantProduct, refreshAssistantRecords, offlineSnapshot, subscribeOffline } from '../offline/runtime';
 import {
   ASSISTANT_CONTEXT_LIMIT, loadAssistantHistory, saveAssistantHistory, updateAssistantThread,
   setPendingAssistantWrite, setAssistantWorkflow, type AssistantHistory, type ConversationTurn, type PendingAssistantWrite,
@@ -26,7 +27,12 @@ import type { ProductSheetCandidate, ProductSheetProposal } from '../../../api/s
 import type { SheetPhotoContext } from '../lib/assistantProductSheet';
 import type { AssistantWorkflowArtifact } from '../../../api/src/contracts/assistantWorkflow';
 import { createAssistantWorkflow, advanceAssistantWorkflow, resolveAssistantWorkflowStep, assistantWorkflowLabel } from '../lib/assistantWorkflow';
-import { assistantInventoryLabels, type AssistantInventoryReference } from '../../../api/src/contracts/assistantInventory';
+import { assistantInventoryLabels, type AssistantInventoryReference, type AssistantInventorySource } from '../../../api/src/contracts/assistantInventory';
+import type { AssistantImportReview as ImportReview, AssistantImportDraft } from '../../../api/src/contracts/assistantImport';
+import { AssistantImportReader, type AssistantImportLocalFile } from '../assistantImport/AssistantImportReader';
+import { AssistantImportReview } from '../assistantImport/AssistantImportReview';
+import { selectCatalogPdf } from '../supplierCatalog/scan/media';
+import { useVoiceDictation } from '../../../recepcion/src/lib/useVoiceDictation';
 
 export type AssistantPhoto = { base64: string; scanId: string };
 export type AssistantAttachment = { kind: 'photo'; photo: AssistantPhoto }
@@ -50,17 +56,22 @@ export type AssistantBusinessTools = {
   money(value: number): string;
 };
 
-export function AssistantConversation({ visible, token, historyScope, accountName, onClose, onRevoke, onThreadChange, onAction, businessTools, historySync = false,
+export function AssistantConversation({ visible, token, historyScope, accountName, onClose, onRevoke, onThreadChange, onAction, businessTools, historySync = false, fileImports = false, onImportSaved, onImportExport, currency = 'Bs.',
   appearance = 'mascot', onAppearanceChange, children }: {
   visible: boolean; token: string; historyScope: string; accountName?: string; onClose(): void; onRevoke(): void; onThreadChange(): void;
   onAction(action: AssistantChatReply, attachment: AssistantAttachment): boolean;
   businessTools?: AssistantBusinessTools;
   historySync?: boolean;
+  fileImports?: boolean;
+  currency?: string;
+  onImportSaved?(source: AssistantInventorySource, catalogId: string | null): void;
+  onImportExport?(catalogId: string): void;
   appearance?: AssistantAppearance;
   onAppearanceChange?(appearance: AssistantAppearance): Promise<void>;
   children?: ReactNode;
 }) {
   const { colors } = useTheme();
+  const { online } = useSyncExternalStore(subscribeOffline, offlineSnapshot, offlineSnapshot);
   const insets = useSafeAreaInsets();
   const [history, setHistory] = useState<AssistantHistory | null>(null);
   const [showHistory, setShowHistory] = useState(false);
@@ -84,9 +95,22 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
   const [showPicker, setShowPicker] = useState(false);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const [importReview, setImportReview] = useState<ImportReview | null>(null);
+  const [importReading, setImportReading] = useState<{ file: AssistantImportLocalFile; run: string } | null>(null);
+  const [importProgress, setImportProgress] = useState('');
+  const latestHistory = useRef(history);
+  useEffect(() => { latestHistory.current = history; }, [history]);
+  const voice = useVoiceDictation({ active: visible && !showHistory && !busy && !importReading, scope: historyScope + ':' + (history?.activeId ?? 'new'), online,
+    transcribe: async (base64, format, signal) => (await requestOnline<{ text: string }>('/api/voice/transcribe', {
+      method: 'POST', token, signal, timeoutMs: 45000, body: { source: 'assistant', base64, format },
+    })).data.text });
   const operation = useRef<AbortController | null>(null);
   const scroll = useRef<ScrollView>(null);
   useEffect(() => () => operation.current?.abort(), []);
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', state => { if (state === 'background') setImportReading(null); });
+    return () => subscription.remove();
+  }, []);
   useEffect(() => {
     if (!visible || history || loadFailed) return;
     let current = true;
@@ -101,7 +125,7 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
     return () => { current = false; };
   }, [visible, history, historyScope, loadFailed]);
   useEffect(() => {
-    if (!visible || !historySync || !history || busy || saveFailed) return;
+    if (!visible || !historySync || !history || busy || importReading || saveFailed) return;
     const controller = new AbortController();
     let syncing = false;
     const sync = async () => {
@@ -130,14 +154,25 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
     return () => { controller.abort(); clearTimeout(initial); clearInterval(timer); };
     // onRevoke belongs to the account-bound host; replacing its callback must not cancel every sync.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, historySync, history, historyScope, token, busy, saveFailed]);
+  }, [visible, historySync, history, historyScope, token, busy, importReading, saveFailed]);
 
   const activeThread = history?.threads.find(thread => thread.id === history.activeId);
+  const activeImportId = fileImports ? activeThread?.memory?.importId : undefined;
+  const activeImport = importReview?.id === activeImportId ? importReview : null;
+  useEffect(() => {
+    if (!visible || !activeImportId) return;
+    const controller = new AbortController();
+    void requestOnline<ImportReview>('/api/assistant/imports/' + activeImportId, { token, signal: controller.signal })
+      .then(({ data }) => { if (!controller.signal.aborted) setImportReview(data); })
+      .catch(problem => { if (!controller.signal.aborted) setError(problem instanceof Error ? problem.message : 'No se pudo recuperar la lectura.'); });
+    return () => controller.abort();
+  }, [visible, activeImportId, token]);
   const pendingBusiness = activeThread?.pendingBusiness;
   const workflow = businessTools?.workflows ? activeThread?.workflow : undefined;
   const taskCard = pendingBusiness?.result ?? business?.result;
   const turns = activeThread?.turns ?? [];
   const persist = (next: AssistantHistory) => {
+    latestHistory.current = next;
     setHistory(next);
     void saveAssistantHistory(historyScope, next).then(() => setSaveFailed(false), () => setSaveFailed(true));
   };
@@ -146,6 +181,7 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
     setShowHistory(false);
     if (id !== null && id === history.activeId) return;
     Keyboard.dismiss();
+    setImportReading(null); setImportReview(null); setImportProgress('');
     setDraft('');
     setReply(null);
     setBusiness(null);
@@ -171,12 +207,102 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
     try { await task(controller.signal); }
     catch (problem) {
       if (controller.signal.aborted) return;
+      if (problem instanceof ApiError && problem.status === 409 && activeImportId) {
+        try { await reloadImport(activeImportId, controller.signal); } catch { /* Retain the original conflict message. */ }
+      }
       if (problem instanceof ApiError && (problem.status === 401 || problem.code === 'ASSISTANT_DISABLED')) onRevoke();
       else setError(problem instanceof Error ? problem.message : 'No se pudo completar la solicitud.');
     } finally {
       if (operation.current === controller) operation.current = null;
       if (!controller.signal.aborted) setBusy('');
     }
+  };
+
+  const reloadImport = async (id: string, signal: AbortSignal, page = 1) => {
+    const { data } = await requestOnline<ImportReview>('/api/assistant/imports/' + id + '?page=' + page, { token, signal });
+    if (!signal.aborted) setImportReview(data);
+    return data;
+  };
+  const beginFileImport = (mode: 'catalog' | 'purchase', selectedAsset?: DocumentPicker.DocumentPickerAsset) => {
+    if (!fileImports || !history || busy || importReading) return;
+    Keyboard.dismiss(); setShowPicker(false); setShowHistory(false);
+    void run('Abriendo archivo…', async signal => {
+      let asset = selectedAsset;
+      if (!asset) {
+        const picked = await DocumentPicker.getDocumentAsync({ type: ['application/pdf', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'text/csv', 'image/*', 'application/octet-stream'], copyToCacheDirectory: true, multiple: false });
+        if (picked.canceled || signal.aborted) return;
+        asset = picked.assets[0];
+      }
+      if (!asset || !/\.(pdf|xlsx|csv|jpe?g|png|webp|heic|heif)$/i.test(asset.name)) throw Error('Elige un PDF, Excel (.xlsx), CSV o imagen.');
+      const id = createSupplierCatalogId();
+      if (/\.pdf$/i.test(asset.name)) {
+        const saved = await selectCatalogPdf(signal, asset);
+        if (!saved) return;
+        asset = { ...asset, uri: saved.uri };
+      } else {
+        const file = new File(asset.uri), max = /\.(xlsx|csv)$/i.test(asset.name) ? 5000000 : 20000000;
+        if (file.size > max) throw Error('El archivo supera ' + max / 1000000 + ' MB. Elige una copia más pequeña.');
+        const folder = new Directory(Paths.document, 'assistant-import-files'); folder.create({ idempotent: true, intermediates: true });
+        const copy = new File(folder, id + '.' + asset.name.split('.').pop()!.toLowerCase());
+        await file.copy(copy); asset = { ...asset, uri: copy.uri };
+      }
+      if (signal.aborted) return;
+      const { data: created } = await requestOnline<AssistantImportDraft>('/api/assistant/imports', { method: 'POST', token, signal,
+        body: { id, mode, sourceName: asset.name.slice(0, 255), currency } });
+      if (signal.aborted) return;
+      const current = latestHistory.current!;
+      const currentThread = current.threads.find(item => item.id === current.activeId);
+      const threadId = currentThread?.memory?.importId || currentThread?.pendingBusiness ? createSupplierCatalogId() : currentThread?.id ?? createSupplierCatalogId();
+      const local: AssistantImportLocalFile = { id, asset };
+      let next = updateAssistantThread(current, threadId, [...(threadId === currentThread?.id ? currentThread.turns : []),
+        { role: 'user', text: mode === 'catalog' ? 'Leer este archivo para Mi catálogo.' : 'Analizar esta compra y preparar sus productos.', attachmentLabel: asset.name.slice(0, 255) },
+        { role: 'assistant', text: 'Voy a leer el archivo. Después revisaremos los productos y los datos que falten antes de guardarlos.' }], {
+          importId: created.id, taskStatus: 'review', lastTask: undefined, lastResult: undefined, lastInventory: undefined, selectedProducts: [], selectedInventory: [] });
+      next = setAssistantWorkflow(next, threadId);
+      next = { ...next, threads: next.threads.map(thread => thread.id === threadId ? { ...thread, importLocal: local, importOperationId: createSupplierCatalogId() } : thread) };
+      await saveAssistantHistory(historyScope, next);
+      if (signal.aborted) return;
+      latestHistory.current = next; setHistory(next); setAttachment(null); setSentAttachment(null); setReply(null); setBusiness(null); setDraft('');
+      setSelection([]); setInventorySelection([]); onThreadChange();
+      const reviewed = await reloadImport(id, signal);
+      if (!signal.aborted && !reviewed.complete) { setImportProgress('Preparando lectura…'); setImportReading({ file: local, run: createSupplierCatalogId() }); }
+    });
+  };
+  const finishImportReading = (problem?: string) => {
+    setImportReading(null);
+    if (problem) setError(problem);
+    if (!activeImportId) return;
+    void run('Revisando lo leído…', async signal => {
+      const reviewed = await reloadImport(activeImportId, signal);
+      if (signal.aborted || problem) return;
+      const current = latestHistory.current;
+      if (!current?.activeId) return;
+      const thread = current.threads.find(item => item.id === current.activeId)!;
+      persist(updateAssistantThread(current, thread.id, [...thread.turns, { role: 'assistant', text:
+        `Lectura terminada: ${reviewed.total} productos y ${reviewed.photos} fotos. ` + (!reviewed.settings.destination
+          ? '¿Los registramos en Artículos, Mi catálogo o Recepción?' : !reviewed.settings.supplierName && reviewed.settings.destination !== 'articles'
+            ? '¿Cuál es el proveedor?' : 'Revisa los datos. Puedes pedirme ajustes de precios, corregir filas o resolver repetidos aquí mismo.') }]));
+    });
+  };
+  const confirmImport = () => {
+    if (!activeImport?.ready || !history || !activeThread || busy || importReading) return;
+    const id = activeImport.id, operationId = activeThread.importOperationId ?? createSupplierCatalogId();
+    void run('Guardando productos…', async signal => {
+      const queued = { ...history, threads: history.threads.map(thread => thread.id === activeThread.id ? { ...thread, importOperationId: operationId } : thread) };
+      await saveAssistantHistory(historyScope, queued);
+      latestHistory.current = queued; setHistory(queued);
+      await requestOnline('/api/assistant/imports/' + id + '/confirm', { method: 'POST', token, signal, timeoutMs: 60000,
+        body: { revision: activeImport.revision, operationId } });
+      if (signal.aborted) return;
+      const reviewed = await reloadImport(id, signal);
+      const saved = reviewed.saved;
+      if (signal.aborted || !saved) return;
+      const current = latestHistory.current!, thread = current.threads.find(item => item.id === activeThread.id)!;
+      persist(updateAssistantThread(current, thread.id, [...thread.turns, { role: 'assistant', text:
+        `Guardado confirmado: ${saved.created} productos nuevos, ${saved.updated} actualizados y ${saved.kept} conservados${saved.lots ? ', con ' + saved.lots + ' lotes recibidos' : ''}.` }], { taskStatus: 'completed' }));
+      if (reviewed.settings.destination) onImportSaved?.(reviewed.settings.destination, saved.catalogId);
+      void refreshAssistantRecords(token).catch(() => {});
+    });
   };
 
   const pick = (source: 'camera' | 'library' | 'document') => {
@@ -201,7 +327,7 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
   };
 
   const contextAttachment = attachment ?? (sentAttachment?.used ? null : sentAttachment?.value);
-  const canSend = !!history && !pendingBusiness && (!!draft.trim() || !!attachment);
+  const canSend = !!history && !pendingBusiness && !importReading && !voice.listening && (!!draft.trim() || !!attachment);
   const firstName = assistantFirstName(accountName);
   const showProductReview = (data: ProductReview) => {
     setProductReview(data);
@@ -395,6 +521,7 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
           ...(businessTools ? { businessTools: true, selectedProducts: selection.map(row => ({ ...row, name: row.name.slice(0, 150) })) } : {}),
           ...(businessTools?.inventoryTools ? { inventoryTools: true, selectedInventory: inventorySelection,
             inventoryPhotoAvailable: contextAttachment?.kind === 'photo' || sentAttachment?.value.kind === 'photo' } : {}),
+          ...(fileImports && activeImportId ? { fileImports: true, importId: activeImportId } : {}),
           ...(businessTools?.documentActions ? { documentTools: true } : {}),
           ...(businessTools?.productSheets ? { productSheets: true,
             ...(attachment?.kind !== 'photo' && sentAttachment?.sheetProduct ? { availableSheetPhoto: sentAttachment.sheetProduct } : {}),
@@ -423,11 +550,24 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
       if (result.data.cancelTask) { setBusiness(null); setSelection([]); setInventorySelection([]); }
       if (attachment) { setSentAttachment({ turn, value: attachment, used: false }); setAttachment(null); }
       setDraft('');
+      if (result.data.fileImport && activeImport && !activeImport.saved) {
+        setBusy('Actualizando la revisión…');
+        await requestOnline('/api/assistant/imports/' + activeImport.id, { method: 'PATCH', token, signal,
+          body: { revision: activeImport.revision, intent: result.data.fileImport } });
+        await reloadImport(activeImport.id, signal, activeImport.page);
+        if (result.data.exportPdf) setImportProgress('Después de confirmar el guardado podrás exportar el catálogo con el logo de tu empresa.');
+        return;
+      }
+      if (result.data.exportPdf && activeImport?.saved?.catalogId) onImportExport?.(activeImport.saved.catalogId);
       if (result.data.action === 'product' && contextAttachment?.kind === 'photo') {
         setBusiness(null);
         await prepareProduct(contextAttachment.photo, signal, nextHistory, id, transcript);
       }
-      if (result.data.action === 'catalog' && contextAttachment && contextAttachment.kind !== 'photo' && onAction(result.data, contextAttachment)) {
+      if (result.data.action === 'catalog' && fileImports && contextAttachment && contextAttachment.kind !== 'photo') {
+        setTimeout(() => beginFileImport('catalog', contextAttachment.asset), 0);
+        return;
+      }
+      if (result.data.action === 'catalog' && !fileImports && contextAttachment && contextAttachment.kind !== 'photo' && onAction(result.data, contextAttachment)) {
         setBusiness(null);
         setReply(null);
         setSentAttachment(current => current ? { ...current, used: true } : null);
@@ -458,20 +598,37 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
     setBusiness(null); setProductReview(null); setReply(null); setError('');
   };
 
-  return <AppModal visible={visible} onRequestClose={() => { if (!operation.current) onClose(); }}>
+  const closeConversation = () => { setImportReading(null); voice.cancel(); onClose(); };
+  const startCatalogImport = () => beginFileImport('catalog');
+  const startPurchaseImport = () => beginFileImport('purchase');
+  return <AppModal visible={visible} onRequestClose={() => { if (!operation.current) closeConversation(); }}>
     <KeyboardAvoidingView style={[styles.screen, { backgroundColor: colors.background, paddingTop: insets.top, paddingBottom: insets.bottom }]}
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
       <View style={[styles.header, { borderColor: colors.border }]}>
+        <View style={styles.row}>
         <View style={[styles.mark, { backgroundColor: colors.primary + '18' }]}>{appearance === 'mascot' ? <AssistantMascot size={44} />
           : <Ionicons name="sparkles-outline" size={21} color={colors.primary} />}</View>
         <Text accessibilityRole="header" numberOfLines={1} style={[styles.title, { color: colors.text }]}>Asistente Lumis · Beta</Text>
-        <Pressable accessibilityRole="button" accessibilityLabel="Historial de chats" accessibilityState={{ expanded: showHistory }}
-          style={styles.icon} disabled={!!busy || !history} onPress={() => { Keyboard.dismiss(); setShowPicker(false); setShowHistory(value => !value); }}>
-          <Ionicons name="time-outline" size={23} color={showHistory ? colors.primary : colors.text} />
-        </Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel="Cerrar asistente" style={styles.icon} disabled={!!busy} onPress={onClose}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Cerrar asistente" style={styles.icon} disabled={!!busy} onPress={closeConversation}>
           <Ionicons name="close" size={25} color={colors.text} />
         </Pressable>
+        </View>
+        <View style={styles.row}>
+          {fileImports && <>
+            <Pressable accessibilityRole="button" accessibilityLabel="Mi catálogo: subir archivo" disabled={!!busy || !!importReading || !history}
+              onPress={startCatalogImport} style={[styles.quickAction, { backgroundColor: colors.primary + '12' }]}>
+              <Ionicons name="albums-outline" size={18} color={colors.primary} /><Text style={[styles.label, { color: colors.primary }]}>Mi catálogo</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel="Compras: subir archivo" disabled={!!busy || !!importReading || !history}
+              onPress={startPurchaseImport} style={[styles.quickAction, { backgroundColor: colors.primary + '12' }]}>
+              <Ionicons name="bag-handle-outline" size={18} color={colors.primary} /><Text style={[styles.label, { color: colors.primary }]}>Compras</Text>
+            </Pressable>
+          </>}
+          <Pressable accessibilityRole="button" accessibilityLabel="Historial de chats" accessibilityState={{ expanded: showHistory }}
+            style={styles.icon} disabled={!!busy || !!importReading || !history} onPress={() => { Keyboard.dismiss(); setShowPicker(false); setShowHistory(value => !value); }}>
+            <Ionicons name="time-outline" size={23} color={showHistory ? colors.primary : colors.text} />
+          </Pressable>
+        </View>
       </View>
       {showHistory && history ? <ScrollView style={styles.thread} contentContainerStyle={styles.messages} keyboardShouldPersistTaps="handled">
         <PrimaryButton title="Nuevo chat" onPress={() => selectThread(null)} />
@@ -574,8 +731,9 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
             <Text style={[styles.label, { color: colors.text }]}>{preview.name}</Text>
             <View style={styles.row}>{(['before', 'after'] as const).map(side => <View key={side} style={{ flex: 1, gap: 6 }}>
               <Text style={{ color: colors.muted }}>{side === 'before' ? 'Portada actual' : 'Nueva portada'}</Text>
-              <Image source={{ uri: preview[side] }} accessibilityLabel={(side === 'before' ? 'Portada actual de ' : 'Nueva portada de ') + preview.name}
+              {preview[side] ? <Image source={{ uri: preview[side] }} accessibilityLabel={(side === 'before' ? 'Portada actual de ' : 'Nueva portada de ') + preview.name}
                 resizeMode="contain" style={{ height: 128, width: '100%', borderRadius: 12, backgroundColor: colors.surface }} />
+                : <Text style={{ color: colors.muted }}>Sin foto</Text>}
             </View>)}</View>
           </View>)}
           {taskCard.lines?.map((line, index) => <Text key={index} style={{ color: colors.text }}>{line}</Text>)}
@@ -641,6 +799,18 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
           {businessCompletion.documents?.map(document => <PrimaryButton key={document.kind + document.id + (document.preview ? ':pdf' : '')} title={document.label} disabled={!!busy}
             onPress={() => businessTools.open(document)} />)}
         </View>}
+        {activeImport && <AssistantImportReview review={activeImport} token={token} busy={!!busy} reading={!!importReading} progress={importProgress}
+          onPage={page => { void run('Cargando productos…', signal => reloadImport(activeImport.id, signal, page).then(() => {})); }}
+          onConfirm={confirmImport} onPrompt={text => setDraft(text)}
+          onRead={() => {
+            if (activeThread?.importLocal?.id !== activeImport.id) { setError('Para continuar esta lectura necesitas el archivo original en este teléfono. Lo leído ya está conservado.'); return; }
+            const file = activeThread.importLocal;
+            void run('Recuperando progreso…', async signal => {
+              const reviewed = await reloadImport(activeImport.id, signal);
+              if (!signal.aborted && !reviewed.complete) { setImportProgress('Retomando lectura…'); setImportReading({ file, run: createSupplierCatalogId() }); }
+            });
+          }} onPause={() => { setImportReading(null); setImportProgress('Lectura pausada. Puedes continuar o pedir terminar con lo leído.'); }}
+          onExport={onImportExport && activeImport.saved?.catalogId ? () => onImportExport(activeImport.saved!.catalogId!) : undefined} />}
         {children}
         {busy === 'Pensando…' && <View style={[styles.bubble, styles.mine, { backgroundColor: colors.primary }]}>
           <Text style={[styles.message, { color: colors.onPrimary }]}>{draft.trim() || (attachment ? attachmentLabel(attachment) : '')}</Text>
@@ -653,6 +823,10 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
         </>}
       </ScrollView>
       <View style={[styles.composer, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+        {(voice.listening || voice.message) && <View style={styles.row}>
+          <Text accessibilityLiveRegion="polite" style={{ flex: 1, color: colors.muted }}>{voice.processing ? 'Transcribiendo…' : voice.listening ? 'Escuchando… Pulsa el micrófono para terminar.' : voice.message}</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel="Cancelar dictado" style={styles.icon} onPress={() => { voice.cancel(); voice.dismissMessage(); }}><Text style={{ color: colors.primary }}>Cancelar</Text></Pressable>
+        </View>}
         {showPicker && <View style={styles.row}>
           {([{ source: 'document', title: 'PDF o Excel' }, { source: 'library', title: 'Galería' }, { source: 'camera', title: 'Cámara' }] as const).map(item =>
             <Pressable key={item.source} accessibilityRole="button" style={styles.icon} onPress={() => pick(item.source)}>
@@ -669,12 +843,17 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
           </Pressable>
         </View>}
         <View style={styles.row}>
-          <Pressable accessibilityRole="button" accessibilityLabel="Adjuntar archivo o foto" disabled={!!busy || !history || !!pendingBusiness} onPress={() => setShowPicker(value => !value)} style={styles.icon}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Adjuntar archivo o foto" disabled={!!busy || !!importReading || !history || !!pendingBusiness} onPress={() => setShowPicker(value => !value)} style={styles.icon}>
             <Ionicons name="attach-outline" size={26} color={colors.primary} />
           </Pressable>
           <TextInput accessibilityLabel="Mensaje al asistente" placeholder="Escribe un mensaje" placeholderTextColor={colors.muted}
-            multiline maxLength={1000} editable={!busy && !!history && !pendingBusiness} value={draft} onChangeText={setDraft}
+            multiline maxLength={1000} editable={!busy && !importReading && !!history && !pendingBusiness} value={draft} onChangeText={text => { voice.cancel(); setDraft(text); }}
             style={[styles.input, { backgroundColor: colors.background, color: colors.text }]} />
+          <Pressable accessibilityRole="button" accessibilityLabel={voice.listening ? 'Terminar dictado del mensaje' : 'Dictar mensaje'}
+            disabled={!!busy || !!importReading || !!pendingBusiness || !history || voice.processing || !voice.available} style={styles.icon}
+            onPress={() => { Keyboard.dismiss(); void voice.dictate({ id: 'chat', maxLength: 1000, onResult: text => setDraft(previous => [previous.trim(), text].filter(Boolean).join(' ').slice(0, 1000)) }); }}>
+            <Ionicons name={voice.listening ? 'stop-circle-outline' : 'mic-outline'} size={23} color={voice.listening ? colors.error : colors.primary} />
+          </Pressable>
           <Pressable accessibilityRole="button" accessibilityLabel="Enviar mensaje" disabled={!!busy || !canSend} onPress={send}
             style={[styles.mark, { backgroundColor: colors.primary, opacity: busy || !canSend ? 0.45 : 1 }]}>
             <Ionicons name="send" size={19} color={colors.onPrimary} />
@@ -683,6 +862,8 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
       </View>
       </View>
     </KeyboardAvoidingView>
+    {visible && importReading && activeImport && <AssistantImportReader key={importReading.run} token={token} local={importReading.file} review={activeImport}
+      onProgress={setImportProgress} onFinished={() => finishImportReading()} onError={problem => finishImportReading(problem)} />}
     {previewPdf && businessTools && <AssistantPdfPreview key={previewPdf.uri} pdf={previewPdf} onClose={() => setPreviewPdf(null)}
       onShare={() => businessTools.share(previewPdf)} />}
   </AppModal>;
@@ -690,7 +871,8 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  header: { flexDirection: 'row', alignItems: 'center', padding: 12, gap: 10, borderBottomWidth: StyleSheet.hairlineWidth },
+  header: { padding: 12, gap: 6, borderBottomWidth: StyleSheet.hairlineWidth },
+  quickAction: { flex: 1, flexDirection: 'row', gap: 7, minHeight: 44, paddingHorizontal: 10, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   mark: { width: 44, height: 44, borderRadius: 15, justifyContent: 'center', alignItems: 'center' },
   title: { flex: 1, fontFamily: 'Poppins-SemiBold', fontSize: 17 },
   thread: { flex: 1 },

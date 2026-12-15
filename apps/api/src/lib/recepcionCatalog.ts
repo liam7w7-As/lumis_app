@@ -48,7 +48,7 @@ function decodeProduct(row: ProductRow) {
     tones: decodeJson(row.tones),
     artDone: Boolean(row.artDone),
     photoVersion: row.photoVersion,
-    ...(Number(row.photoCount) > 1 ? { photoCount: Number(row.photoCount) } : {}),
+    ...(Number(row.photoCount) !== 1 ? { photoCount: Number(row.photoCount) } : {}),
     ...(row.salePrice === undefined ? {} : { salePrice: Number(row.salePrice) }),
     ...(row.createdOn ? { createdOn: row.createdOn } : {}),
   };
@@ -97,7 +97,7 @@ export function getRecepcionCatalog(user: RecepcionUser, authorize?: ReceptionCa
     const adminFields = role === 'admin' ? ", sale_price AS salePrice, DATE_FORMAT(created_on, '%Y-%m-%d') AS createdOn" : '';
     const [products] = await connection.execute<ProductRow[]>(`
       SELECT id, name, subtitle, description, category_id AS categoryId, unit, measurements, finishes, sizes, tones,
-        art_done AS artDone, photo_version AS photoVersion, 1 + COALESCE(JSON_LENGTH(additional_photos), 0) AS photoCount${adminFields}
+        art_done AS artDone, photo_version AS photoVersion, (CASE WHEN OCTET_LENGTH(photo)>0 THEN 1 ELSE 0 END) + COALESCE(JSON_LENGTH(additional_photos), 0) AS photoCount${adminFields}
       FROM recepcion_products WHERE business_id = ? ORDER BY name, id
     `, [businessId]);
     if (role !== 'admin') {

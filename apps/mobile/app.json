@@ -53,8 +53,8 @@
       [
         "expo-speech-recognition",
         {
-          "microphonePermission": "Permite que Lumis use el micrófono cuando pulses Dictar en Recepción.",
-          "speechRecognitionPermission": "Permite que Lumis convierta tu voz en los campos de Recepción.",
+          "microphonePermission": "Permite que Lumis use el micrófono cuando pulses Dictar en el chat o en Recepción.",
+          "speechRecognitionPermission": "Permite que Lumis convierta tu voz en texto para revisar antes de guardar o enviar.",
           "androidSpeechServicePackages": [
             "com.google.android.googlequicksearchbox",
             "com.google.android.tts",
@@ -106,6 +106,15 @@
             "enableMinifyInReleaseBuilds": true,
             "enableShrinkResourcesInReleaseBuilds": true
           }
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Permite que Lumis convierta tu voz en texto cuando pulses Dictar.",
+          "recordAudioAndroid": true,
+          "enableBackgroundRecording": false,
+          "enableBackgroundPlayback": false
         }
       ]
     ],

@@ -3,6 +3,39 @@ import assert from 'node:assert/strict';
 import { assistantChatInput, readAssistantChat, validateAssistantReply } from '../src/lib/assistantChat';
 import { inventoryChangesSchema, inventoryIntentSchema } from '../src/lib/assistantInventorySchema';
 
+test('las importaciones del chat usan un borrador propio y solo una herramienta de lectura', async t => {
+  const original = process.env.OPENAI_API_KEY;
+  process.env.OPENAI_API_KEY = 'mock-file-import-key';
+  t.after(() => { if (original === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = original; });
+  const payloads: any[] = [], reads: any[] = [];
+  const id = '81f43e16-70c6-42f8-8436-8a58797c6ad1';
+  t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
+    const payload = JSON.parse(String(options.body)); payloads.push(payload);
+    if (payloads.length === 1) return Response.json({ status: 'completed', output: [{ type: 'function_call', name: 'read_import', call_id: 'import_1',
+      arguments: JSON.stringify({ query: '', page: 1 }) }] });
+    return Response.json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({
+      text: 'En Recepción registraremos también los lotes. ¿Cuál es el proveedor?', action: 'none', mode: null, percent: null, exportPdf: false,
+      task: null, fileImport: { settings: { destination: 'reception' } },
+    }) }] }] });
+  });
+  const input = assistantChatInput.parse({ turns: [{ role: 'user', text: 'En Recepción, son 10 unidades a 8 Bs' }], attachment: null,
+    businessTools: true, fileImports: true, importId: id, memory: { importId: id } });
+  const raw = await readAssistantChat(input, true, 'Ana Pérez', { searchArticles: async () => { throw Error('No consultar el inventario para leer el archivo.'); },
+    readImport: async (page, query) => { reads.push({ page, query }); return { id, mode: 'purchase', total: 1, ready: false,
+      settings: { destination: null }, rows: [{ id, position: 1, name: 'Lámpara', cost: 8, quantity: 10, description: '', candidates: [], expectedVersion: 'PRIVATE_VERSION_SENTINEL' }] } as any; } });
+  const reply = validateAssistantReply(raw, true, true, false, false, false, false, true);
+  assert.equal(reply.fileImport?.settings?.destination, 'reception');
+  assert.deepEqual(reads, [{ page: 1, query: '' }]);
+  assert.ok(payloads[0].tools.some((tool: any) => tool.name === 'read_import'));
+  assert.ok(payloads[0].tools.every((tool: any) => !/save|update|create|delete/.test(tool.name)));
+  assert.ok(payloads[0].text.format.schema.required.includes('fileImport'));
+  assert.match(payloads[0].instructions, /proveedor DESPUÉS/);
+  assert.match(payloads[0].instructions, /Confirmar guardado/);
+  assert.doesNotMatch(JSON.stringify(payloads[1]), /PRIVATE_VERSION_SENTINEL/);
+  assert.equal(validateAssistantReply(raw, true, true).fileImport, undefined, 'Las versiones anteriores no reciben una intención nueva.');
+  assert.equal(validateAssistantReply(raw, false, true, false, false, false, false, true).fileImport, undefined, 'Un vendedor no puede activar la importación.');
+});
+
 test('el contrato del chat habilita tareas concretas y deja catálogos para administradores', () => {
   const envelope = { text: 'Preparando revisión.', action: 'none', mode: null, percent: null, exportPdf: false };
   const task = { kind: 'change_prices', lines: [{ query: null, id: 12, value: 30 }] };

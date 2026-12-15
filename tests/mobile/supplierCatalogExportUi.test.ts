@@ -6,11 +6,15 @@ import ts from 'typescript';
 import * as model from '../../apps/mobile/src/supplierCatalog/export/model';
 import { buildSupplierCatalogExportHtml } from '../../apps/mobile/src/supplierCatalog/export/html';
 import { documentBusiness } from '../../apps/mobile/src/lib/documentBusiness';
+import { loadCatalogExportPhotos } from '../../apps/mobile/src/supplierCatalog/export/photos';
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 function exporter(automation?: { authorize(): Promise<void>; logo?: string }) {
   let state: any[] = [], cleanup: (() => void)[] = [], cursor = 0, tree: any, currentKey: string | null = null, closed = 0;
   const prints: any[] = [], imageRequests: any[] = [], shares: any[] = [], notices: any[] = [];
+  const mediaRequests: { path: string; token: string }[] = [];
+  const media = new Map<string, { base64: string; version: string }>();
+  let mediaRead: ((path: string) => Promise<{ base64: string; version: string }>) | undefined;
   let printing: () => Promise<void> = async () => {};
   let availability: () => Promise<boolean> = async () => true;
   const auth = { token: 'token-one', user: { id: 1, businessId: 1, role: 'seller' } };
@@ -38,7 +42,13 @@ function exporter(automation?: { authorize(): Promise<void>; logo?: string }) {
     '@expo/vector-icons/Ionicons': { default: 'Icon', __esModule: true },
     'expo-sharing': { isAvailableAsync: () => availability(), shareAsync: async (uri: string, options: any) => { shares.push({ uri, options }); } },
     'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) },
-    '../../lib/api': { mediaUrl: (path: string) => 'https://current.example' + path },
+    '../../lib/api': { mediaUrl: (path: string) => 'https://current.example' + path,
+      requestOnline: async (path: string, options: { token: string }) => {
+        mediaRequests.push({ path, token: options.token });
+        const result = mediaRead ? await mediaRead(path) : media.get(path);
+        if (!result) throw Error('No se encontró la imagen del producto en esta empresa.');
+        return { data: result };
+      } },
     '../../context/BusinessContext': { useBusiness: () => ({ business, rememberedBrand: { name: 'FOREIGN_BRAND_SENTINEL', logoUri: 'FOREIGN_LOGO_SENTINEL' } }) },
     '../../context/AuthContext': { useAuth: () => auth }, '../../theme/ThemeContext': { useTheme: () => ({ colors: { primary: '#5b3df5' } }) },
     '../../components/FormModal': { FormModal: 'FormModal' }, '../../components/AppModal': { AppModal: 'AppModal' }, '../../components/PrimaryButton': { PrimaryButton: 'PrimaryButton' },
@@ -46,7 +56,7 @@ function exporter(automation?: { authorize(): Promise<void>; logo?: string }) {
     '../../lib/pdfFile': { assertPdfAvailable: (pdf: any) => assert.equal(pdf, prepared), generatePdfFile: async (html: string, name: string, size: any) => { prints.push({ html, name, size }); await printing(); return prepared; } },
     '../../lib/docAssets': { loadDocFonts: async () => fonts, loadDocImages: async (options: any) => { imageRequests.push(options); return images; } },
     '../../lib/documentBusiness': { documentBusiness }, '../../lib/feedback': { feedback: { error: (...args: any[]) => notices.push(args) } },
-    './html': { buildSupplierCatalogExportHtml }, './model': model,
+    './html': { buildSupplierCatalogExportHtml }, './model': model, './photos': { loadCatalogExportPhotos },
   };
   const code = ts.transpileModule(readFileSync(new URL('../../apps/mobile/src/supplierCatalog/export/SupplierCatalogExport.tsx', import.meta.url), 'utf8'),
     { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
@@ -61,9 +71,10 @@ function exporter(automation?: { authorize(): Promise<void>; logo?: string }) {
   const render = () => { cursor = 0; tree = exports.SupplierCatalogExport(props); };
   const button = (title: string) => { const value = nodes(tree).find(node => node.type === 'PrimaryButton' ? node.props.title === title : node.type === 'Pressable' && text(node).trim() === title); assert.ok(value, title); return value.props; };
   render();
-  return { props, auth, business, images, prints, imageRequests, shares, notices, prepared, render, button, nodes: () => nodes(tree), closed: () => closed,
+  return { props, auth, business, images, prints, imageRequests, mediaRequests, media, shares, notices, prepared, render, button, nodes: () => nodes(tree), closed: () => closed,
     press(title: string) { const result = button(title).onPress(); render(); return Promise.resolve(result).then(settle).then(() => { render(); }); },
-    printing(fn: typeof printing) { printing = fn; }, availability(fn: typeof availability) { availability = fn; }, unmount() { cleanup.forEach(fn => fn()); } };
+    printing(fn: typeof printing) { printing = fn; }, mediaRead(fn: NonNullable<typeof mediaRead>) { mediaRead = fn; },
+    availability(fn: typeof availability) { availability = fn; }, unmount() { cleanup.forEach(fn => fn()); } };
 }
 
 test('consulta/vendedor exporta con empresa actual y A4; vista, compartir y guardar usan el mismo PDF público', async () => {
@@ -135,5 +146,50 @@ test('el asistente genera un PDF público por sí solo y permite reintentar la c
   await screen.press('Compartir');
   assert.equal(screen.shares[0].uri, screen.prepared.uri);
   assert.equal(checks, 3);
+  screen.unmount();
+});
+
+test('las fotos importadas seleccionadas se cargan autenticadas y llegan al PDF con precios públicos', async () => {
+  const screen=exporter();
+  screen.props.items=screen.props.items.map((item:any)=>({...item,photoVersion:'version-'+item.id}));
+  screen.media.set('/api/product-media/supplier_catalog/zero',{base64:'/9j/emVybw==',version:'version-zero'});
+  screen.media.set('/api/product-media/supplier_catalog/sale',{base64:'/9j/c2FsZQ==',version:'version-sale'});
+  screen.render();
+  await screen.press('Generar PDF · 2');
+  assert.equal(screen.prints.length,1);
+  assert.equal(screen.mediaRequests.length,2);
+  assert.ok(screen.mediaRequests.every(request=>request.token==='token-one'));
+  assert.deepEqual(screen.mediaRequests.map(request=>request.path).sort(),['/api/product-media/supplier_catalog/sale','/api/product-media/supplier_catalog/zero']);
+  assert.match(screen.prints[0].html,/<th>Foto<\/th>/);
+  assert.match(screen.prints[0].html,/data:image\/jpeg;base64,\/9j\/emVybw==/);
+  assert.match(screen.prints[0].html,/data:image\/jpeg;base64,\/9j\/c2FsZQ==/);
+  assert.equal(screen.prints[0].html.includes('91234567.89'),false);
+  await screen.press('Compartir');
+  assert.equal(screen.shares[0].uri,screen.prepared.uri);
+  screen.unmount();
+});
+
+test('una foto cambiada o ausente bloquea el PDF y permite reintentar con la versión revisada', async () => {
+  const screen=exporter();
+  screen.props.items=screen.props.items.map((item:any)=>item.id==='sale'?{...item,photoVersion:'reviewed'}:item);
+  screen.media.set('/api/product-media/supplier_catalog/sale',{base64:'/9j/c2FsZQ==',version:'other'});
+  screen.render();await screen.press('Generar PDF · 2');
+  assert.equal(screen.prints.length,0);assert.match(screen.notices[0][1],/cambió/);
+  screen.media.clear();await screen.press('Generar PDF · 2');
+  assert.equal(screen.prints.length,0);assert.match(screen.notices[1][1],/imagen del producto/);
+  screen.media.set('/api/product-media/supplier_catalog/sale',{base64:'/9j/c2FsZQ==',version:'reviewed'});
+  await screen.press('Generar PDF · 2');assert.equal(screen.prints.length,1);
+  screen.unmount();
+});
+
+test('salir de la cuenta mientras carga fotos no publica un PDF ni un error de la cuenta anterior', async () => {
+  const screen=exporter();
+  screen.props.items=screen.props.items.map((item:any)=>item.id==='sale'?{...item,photoVersion:'reviewed'}:item);
+  let release!:(photo:{base64:string;version:string})=>void;
+  screen.mediaRead(()=>new Promise(resolve=>{release=resolve;}));
+  screen.render();const pending=screen.press('Generar PDF · 2');await settle();
+  screen.auth.token='token-two';screen.render();
+  release({base64:'/9j/c2FsZQ==',version:'reviewed'});await pending;
+  assert.equal(screen.prints.length,0);assert.equal(screen.notices.length,0);
   screen.unmount();
 });

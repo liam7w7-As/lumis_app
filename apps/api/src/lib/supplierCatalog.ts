@@ -24,6 +24,7 @@ function catalogOutput(row: RowDataPacket) {
 function itemOutput(row: RowDataPacket, administrator: boolean) {
   return { id: row.id, catalogId: row.catalog_id, sku: row.sku, name: row.name, description: row.description,
     unit: row.unit, brand: row.brand, origin: row.origin, active: Boolean(row.active ?? 1), salePrice: money(row.sale_price),
+    ...(row.photo_version ? { photoVersion: String(row.photo_version) } : {}),
     ...(administrator ? { supplierPrice: money(row.supplier_price), pricingRule: pricingRule(row.pricing_rule) } : {}) };
 }
 function revisionParts(json: string) {
@@ -74,8 +75,9 @@ export function readSupplierCatalogSnapshot(businessId: number, userId: number):
       SELECT id,supplier_id,name,currency,source,source_name,version,updated_at,list_revision,last_imported_at FROM supplier_catalogs WHERE business_id=? ORDER BY updated_at DESC,id
     `, [businessId]);
     const [items] = await connection.query<RowDataPacket[]>(`
-      SELECT id,catalog_id,sku,name,description,unit,brand,origin,sale_price,active${actor.role === 'admin' ? ',supplier_price,pricing_rule' : ''}
-      FROM supplier_catalog_items WHERE business_id=? ORDER BY catalog_id,name,id
+      SELECT i.id,i.catalog_id,i.sku,i.name,i.description,i.unit,i.brand,i.origin,i.sale_price,i.active,m.version AS photo_version${actor.role === 'admin' ? ',i.supplier_price,i.pricing_rule' : ''}
+      FROM supplier_catalog_items i LEFT JOIN product_media m ON m.business_id=i.business_id AND m.source='supplier_catalog' AND m.product_id=i.id
+      WHERE i.business_id=? ORDER BY i.catalog_id,i.name,i.id
     `, [businessId]);
     return { businessId, role: actor.role, snapshot: {
       suppliers: suppliers.map(row => ({ id: row.id, name: row.name, contact: row.contact, phone: row.phone, email: row.email, notes: row.notes, version: Number(row.version) })),

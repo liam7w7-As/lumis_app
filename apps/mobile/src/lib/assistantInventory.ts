@@ -45,7 +45,6 @@ export async function prepareAssistantInventoryTask(task: AssistantTask, options
     if (!Object.keys(patch).length) return { message: 'Indica qué dato de «' + current.name + '» quieres cambiar y su nuevo valor.' };
     const money = (value: number) => current.currency + ' ' + value.toLocaleString('es-BO', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     if (edit.source !== 'supplier_catalog' && patch.supplierPrice !== undefined) return { message: 'El precio del proveedor se modifica en Mi catálogo. En Recepción los costos se registran por lote.' };
-    if (edit.source === 'reception' && [patch.code, patch.brand, patch.origin].some(value => value !== undefined)) return { message: 'Código, marca y procedencia se editan en Artículos o Mi catálogo; este producto es de Recepción.' };
     if (edit.source !== 'reception' && (patch.coverIndex !== undefined || patch.useAttachedCover)) return { message: 'La portada se elige en la galería de un producto de Recepción.' };
     if (patch.salePrice !== undefined && !price(patch.salePrice) || patch.supplierPrice !== undefined && !price(patch.supplierPrice))
       return { message: 'Indica un precio válido con hasta dos decimales.' };
@@ -59,7 +58,7 @@ export async function prepareAssistantInventoryTask(task: AssistantTask, options
     if (!Object.keys(changed).length) continue;
     lines.push(`${assistantInventoryLabels[edit.source]}${current.containerName ? ' · ' + current.containerName : ''} · ${current.name}`);
     for (const [key, value] of Object.entries(changed)) {
-      if (key === 'useAttachedCover') lines.push('Portada: imagen adjunta · ' + (current.photoCount < 6
+      if (key === 'useAttachedCover') lines.push('Portada: imagen adjunta · ' + (!current.photoCount ? 'será la primera foto guardada del producto.' : current.photoCount < 6
         ? 'la portada actual pasa a la galería y se conservan las demás fotos.' : 'se reemplaza la portada actual y se conservan las otras cinco fotos.'));
       else if (key === 'coverIndex') lines.push('Portada: foto ' + (Number(value) + 1) + ' · se conservan todas las fotos.');
       else if (key === 'salePrice' || key === 'supplierPrice') lines.push(`${labels[key]}: ${typeof before[key] === 'number' ? money(before[key] as number) : 'sin precio'} → ${money(value as number)}`);
@@ -67,9 +66,9 @@ export async function prepareAssistantInventoryTask(task: AssistantTask, options
     }
     if (changed.useAttachedCover || changed.coverIndex !== undefined) {
       const path = '/api/modules/recepcion/catalog/products/' + encodeURIComponent(edit.id) + '/photo';
-      const beforePhoto = await read<{ base64: string }>(path);
+      const beforePhoto = current.photoCount ? (await read<{ base64: string }>(path)).data.base64 : '';
       const after = changed.useAttachedCover ? options.photoBase64! : (await read<{ base64: string }>(path + '?index=' + changed.coverIndex)).data.base64;
-      coverPreview = { name: current.name, before: 'data:image/jpeg;base64,' + beforePhoto.data.base64, after: 'data:image/jpeg;base64,' + after };
+      coverPreview = { name: current.name, before: beforePhoto ? 'data:image/jpeg;base64,' + beforePhoto : '', after: 'data:image/jpeg;base64,' + after };
       coverPreviews.push(coverPreview);
     }
     changes.push({ source: edit.source, id: edit.id, version: current.version, patch: changed,

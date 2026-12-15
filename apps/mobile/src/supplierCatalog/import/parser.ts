@@ -2,8 +2,9 @@ import { unzipSync, strFromU8 } from 'fflate/browser';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { SUPPLIER_CATALOG_LIMITS } from '../../../../api/src/contracts/supplierCatalog';
 
-export interface ImportSheet { id: string; name: string; rows: string[][]; rowNumbers: number[] }
-export interface ImportWorkbook { type: 'csv' | 'xlsx'; sheets: ImportSheet[]; delimiter?: string }
+export interface ImportImage { rowNumber: number; bytes: Uint8Array; mimeType: 'image/jpeg' | 'image/png' | 'image/webp' }
+export interface ImportSheet { id: string; name: string; rows: string[][]; rowNumbers: number[]; images?: ImportImage[] }
+export interface ImportWorkbook { type: 'csv' | 'xlsx'; sheets: ImportSheet[]; delimiter?: string; warnings?: string[] }
 export type CsvDelimiter = ',' | ';' | '\t';
 const MAX_COLUMNS = 128;
 const MAX_EXPANDED_BYTES = 20_000_000;
@@ -175,17 +176,41 @@ function stringNode(value: unknown): string {
   return list<XmlNode>(node.r).map(run => stringNode(run.t)).join('');
 }
 
+/** Resolve only package-local relationships. External URLs and package escapes are never read. */
+function packageTarget(parent: string, target: string) {
+  if (!target || /[\\:#?\u0000]/.test(target)) return null;
+  const parts = target.startsWith('/') ? [] : parent.split('/').slice(0, -1);
+  for (const part of target.split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..') { if (!parts.length) return null; parts.pop(); }
+    else parts.push(part);
+  }
+  const name = parts.join('/');
+  return name.startsWith('xl/') ? name : null;
+}
+function relationshipsPath(name: string) {
+  const parts = name.split('/'), file = parts.pop();
+  return parts.join('/') + '/_rels/' + file + '.rels';
+}
+
 export function readXlsx(bytes: Uint8Array): ImportWorkbook {
   try {
     const entries = zipEntries(bytes);
     const wanted = (name: string) => name === 'xl/workbook.xml' || name === 'xl/_rels/workbook.xml.rels'
-      || name === 'xl/sharedStrings.xml' || name === 'xl/styles.xml' || /^xl\/worksheets\/[^/]+\.xml$/.test(name);
+      || name === 'xl/sharedStrings.xml' || name === 'xl/styles.xml' || /^xl\/worksheets\/[^/]+\.xml$/.test(name)
+      || /^xl\/(?:worksheets|drawings)\/_rels\/[^/]+\.rels$/.test(name) || /^xl\/drawings\/[^/]+\.xml$/.test(name)
+      || /^xl\/media\/[^/]+\.(?:jpe?g|png|webp)$/i.test(name);
     for (const entry of entries.values()) if (wanted(entry.name) && entry.size > MAX_XML_BYTES) fail('Una hoja de Excel es demasiado grande. Divide el catálogo antes de importarlo.');
     const files = unzipSync(bytes, { filter: entry => wanted(entry.name) && entries.has(entry.name) });
-    const xml = (name: string, optional = false): XmlNode | null => {
+    const checkedBytes = (name: string) => {
       const data = files[name], expected = entries.get(name);
-      if (!data || !expected) { if (optional) return null; return fail('No se encontró una hoja válida en este Excel.'); }
+      if (!data || !expected) return null;
       if (data.length !== expected.size || crc32(data) !== expected.crc) fail('El archivo Excel está dañado. Vuelve a guardarlo e inténtalo otra vez.');
+      return data;
+    };
+    const xml = (name: string, optional = false): XmlNode | null => {
+      const data = checkedBytes(name);
+      if (!data) { if (optional) return null; return fail('No se encontró una hoja válida en este Excel.'); }
       const text = strFromU8(data); checkXml(text); return parser.parse(text) as XmlNode;
     };
     const workbook = xml('xl/workbook.xml')?.workbook;
@@ -197,7 +222,10 @@ export function readXlsx(bytes: Uint8Array): ImportWorkbook {
     const cellStyles = list<XmlNode>(styles?.cellXfs?.xf);
     const links = new Map(list<XmlNode>(relationships.Relationship).filter(link => link['@_TargetMode'] !== 'External')
       .map(link => [String(link['@_Id']), String(link['@_Target'] ?? '')]));
-    const sheets: ImportSheet[] = [];
+    const sheets: ImportSheet[] = [], warnings: string[] = [];
+    const localLinks = (name: string) => new Map(list<XmlNode>(xml(relationshipsPath(name), true)?.Relationships?.Relationship)
+      .filter(link => link['@_TargetMode'] !== 'External')
+      .map(link => [String(link['@_Id']), packageTarget(name, String(link['@_Target'] ?? ''))]));
     const bookSheets = list<XmlNode>(workbook.sheets?.sheet);
     if (bookSheets.length > 50) fail('El Excel tiene demasiadas hojas. Guarda solo el catálogo que quieres importar.');
     for (const sheet of bookSheets) {
@@ -231,10 +259,35 @@ export function readXlsx(bytes: Uint8Array): ImportWorkbook {
           if (rows.length > ROW_LIMIT) fail('La hoja supera los 2000 artículos. Divide el catálogo antes de importarlo.');
         }
       }
-      if (rows.length) sheets.push({ id: String(sheet['@_id']), name: entityText(sheet['@_name']) || 'Hoja', rows, rowNumbers: numbers });
+      const images: ImportImage[] = [], ambiguous = new Set<number>();
+      const sheetLinks = localLinks(location);
+      for (const drawingReference of list<XmlNode>(document.drawing)) {
+        const drawingPath = sheetLinks.get(String(drawingReference['@_id']));
+        if (!drawingPath || !/^xl\/drawings\/[^/]+\.xml$/.test(drawingPath)) continue;
+        const drawing = xml(drawingPath, true)?.wsDr, imageLinks = localLinks(drawingPath);
+        for (const anchor of [...list<XmlNode>(drawing?.oneCellAnchor), ...list<XmlNode>(drawing?.twoCellAnchor)]) {
+          const from = Number(stringNode(anchor.from?.row)), to = Number(stringNode(anchor.to?.row));
+          const rowNumber = from + 1;
+          if (!Number.isSafeInteger(from) || from < 0 || !numbers.includes(rowNumber)) continue;
+          if (anchor.to && !(to === from || to === from + 1 && Number(stringNode(anchor.to?.rowOff)) === 0)) {
+            warnings.push('Se omitió una imagen que abarca varias filas; no se pudo asociar a un producto con seguridad.'); continue;
+          }
+          const imagePath = imageLinks.get(String(anchor.pic?.blipFill?.blip?.['@_embed']));
+          if (!imagePath || !/^xl\/media\/[^/]+\.(?:jpe?g|png|webp)$/i.test(imagePath)) continue;
+          const bytes = checkedBytes(imagePath);
+          if (!bytes?.length) continue;
+          const mimeType = /\.png$/i.test(imagePath) ? 'image/png' : /\.webp$/i.test(imagePath) ? 'image/webp' : 'image/jpeg';
+          if (images.some(image => image.rowNumber === rowNumber)) ambiguous.add(rowNumber);
+          images.push({ rowNumber, bytes, mimeType });
+        }
+      }
+      if (ambiguous.size) warnings.push('Se omitieron imágenes de filas con varias fotos para evitar elegir una portada equivocada.');
+      const safeImages = images.filter(image => !ambiguous.has(image.rowNumber));
+      if (rows.length) sheets.push({ id: String(sheet['@_id']), name: entityText(sheet['@_name']) || 'Hoja', rows, rowNumbers: numbers,
+        ...(safeImages.length ? { images: safeImages } : {}) });
     }
     if (!sheets.length) fail('El Excel no contiene hojas con datos para importar.');
-    return { type: 'xlsx', sheets };
+    return { type: 'xlsx', sheets, ...(warnings.length ? { warnings: [...new Set(warnings)] } : {}) };
   } catch (error) {
     if (error instanceof Error && /Excel|hoja|catálogo|XML|archivo|libro/i.test(error.message)) throw error;
     throw new Error('No se pudo abrir este Excel. Usa un archivo .xlsx válido, sin contraseña.');

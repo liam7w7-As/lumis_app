@@ -85,3 +85,25 @@ test('una portada nueva requiere foto y solo usa el adjunto al revisar Recepció
   const invalid = await prepareAssistantInventoryTask({ kind: 'edit_inventory', inventory: { edits: [{ source: 'articles', id: '12', patch: { useAttachedCover: true } }] } }, { ...options, photoBase64: 'foto-nueva' });
   assert.equal(invalid.write, undefined);
 });
+
+test('Recepción permite código, marca y procedencia, y su primera portada no intenta leer una foto inexistente', async () => {
+  const current={...product('reception'),photoCount:0};
+  const paths:string[]=[];
+  const noPhotoRead:AssistantRead=async<T>(path:string)=>{
+    paths.push(path);
+    if(path.includes('/photo'))throw Error('No debe cargar una foto inexistente.');
+    return {data:{products:[current],groups:[{source:'reception',total:1,available:true}],page:1,pageSize:10,more:false}as T};
+  };
+  const reviewed=await prepareAssistantInventoryTask({kind:'edit_inventory',inventory:{edits:[{
+    source:'reception',id:uuid,patch:{code:'NUEVO',brand:'Marca nueva',origin:'Perú',useAttachedCover:true},
+  }]}},{...options,read:noPhotoRead,photoBase64:'foto-nueva'});
+  assert.equal(reviewed.write?.kind,'edit_inventory');
+  if(reviewed.write?.kind!=='edit_inventory')throw Error('Falta revisión.');
+  assert.equal(reviewed.write.changes[0].patch.code,'NUEVO');
+  assert.equal(reviewed.write.changes[0].patch.brand,'Marca nueva');
+  assert.equal(reviewed.write.changes[0].patch.origin,'Perú');
+  assert.equal(reviewed.coverPreview?.before,'');
+  assert.equal(reviewed.coverPreview?.after,'data:image/jpeg;base64,foto-nueva');
+  assert.match(reviewed.lines?.join(' ')??'',/primera foto/);
+  assert.equal(paths.length,1);
+});

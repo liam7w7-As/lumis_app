@@ -6,7 +6,8 @@ export async function loadVoicePreference(scope: string): Promise<boolean> {
   const db = await database();
   await db.execAsync('CREATE TABLE IF NOT EXISTS voice_preferences (scope TEXT PRIMARY KEY NOT NULL, enabled INTEGER NOT NULL)');
   const row = await db.getFirstAsync<{ enabled: number }>('SELECT enabled FROM voice_preferences WHERE scope = ?', scope);
-  return row?.enabled === 1;
+  // Make dictation discoverable on first use, while respecting an explicit off preference.
+  return row ? row.enabled === 1 : true;
 }
 
 export async function saveVoicePreference(scope: string, enabled: boolean): Promise<void> {

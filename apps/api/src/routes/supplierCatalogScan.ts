@@ -41,7 +41,7 @@ async function lockAdministrator(connection: PoolConnection, businessId: number,
 }
 
 /** Page images and full AI results remain isolated receipts until the administrator reviews and saves rows. */
-export function createSupplierCatalogScanRouter(reader: SupplierCatalogImageReader = readSupplierCatalogPage, assistant = false) {
+export function createSupplierCatalogScanRouter(reader: SupplierCatalogImageReader = readSupplierCatalogPage, assistant = false, allowEmptyPage = false) {
   const router = Router();
   router.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
   router.post('/', authenticateUser, async (req: AuthRequest, res, next) => {
@@ -68,9 +68,10 @@ export function createSupplierCatalogScanRouter(reader: SupplierCatalogImageRead
         throw new ApiError(409, 'Esta lectura corresponde a otra página o catálogo. Vuelve a seleccionar el archivo.', 'SCAN_ID_REUSED');
       }
       if (old?.state === 'complete' && old.result_json) {
-        const page = parseSupplierCatalogScanPage(JSON.parse(old.result_json));
+        const page = parseSupplierCatalogScanPage(JSON.parse(old.result_json), allowEmptyPage);
         await connection.commit();
-        res.json({ scan: { id: input.scanId, items: page.items, warnings: page.warnings } } satisfies SupplierCatalogScanResult);
+        res.json({ scan: { id: input.scanId, items: page.items, warnings: page.warnings,
+          ...(page.supplierName!==undefined?{supplierName:page.supplierName}:{}),...(page.currency!==undefined?{currency:page.currency}:{}),...(page.documentDate!==undefined?{documentDate:page.documentDate}:{}) } } satisfies SupplierCatalogScanResult);
         return;
       }
       if (old?.state === 'pending' && old.lease_fresh) throw pending();
@@ -94,7 +95,7 @@ export function createSupplierCatalogScanRouter(reader: SupplierCatalogImageRead
       [...identity, input.catalogId, hash, lease, period, old?.attempt_fresh ? Number(old.attempts) + 1 : 1]);
       await connection.commit(); connection.release(); connection = undefined;
 
-      const page = parseSupplierCatalogScanPage(await reader(image));
+      const page = parseSupplierCatalogScanPage(await reader(image), allowEmptyPage);
 
       connection = await pool.getConnection(); await connection.beginTransaction();
       const currentLicense = await lockAdministrator(connection, businessId, userId, input.catalogId, assistant);
@@ -108,7 +109,8 @@ export function createSupplierCatalogScanRouter(reader: SupplierCatalogImageRead
         WHERE business_id=? AND user_id=? AND scan_id=? AND lease_token=? AND state='pending'`,
       [JSON.stringify(page), chargedPeriod, ...identity, lease]);
       await connection.commit();
-      res.json({ scan: { id: input.scanId, items: page.items, warnings: page.warnings } } satisfies SupplierCatalogScanResult);
+      res.json({ scan: { id: input.scanId, items: page.items, warnings: page.warnings,
+        ...(page.supplierName!==undefined?{supplierName:page.supplierName}:{}),...(page.currency!==undefined?{currency:page.currency}:{}),...(page.documentDate!==undefined?{documentDate:page.documentDate}:{}) } } satisfies SupplierCatalogScanResult);
     } catch (error) {
       if (connection) { await connection.rollback().catch(() => {}); connection.release(); connection = undefined; }
       if (lease) await pool.execute(`UPDATE supplier_catalog_scans SET state='failed',result_json=NULL
