@@ -10,6 +10,7 @@ import { ApiError, notFound } from '../middlewares/errorHandler';
 import { authenticateUser, type AuthRequest } from '../middlewares/requireAuth';
 import { createReceptionModuleScanRouter } from './receptionModuleScan';
 import { assistantBusinessRouter } from './assistantBusiness';
+import { assistantHistoryRouter } from './assistantHistory';
 
 const productColumns = 'id,name,price,description,stock,unit,codigo_interno AS codigoInterno,marca,procedencia';
 
@@ -26,6 +27,7 @@ export function createAssistantRouter(reader?: ReceptionSheetReader, chat: Assis
   router.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
   router.use(authenticateUser);
   router.use('/tasks', assistantBusinessRouter);
+  router.use('/history', assistantHistoryRouter);
   const chatUsage = new Map<string, { start: number; count: number; running: boolean }>();
   router.post('/chat', async (req: AuthRequest, res, next) => {
     let usage: { start: number; count: number; running: boolean } | undefined;
@@ -52,14 +54,14 @@ export function createAssistantRouter(reader?: ReceptionSheetReader, chat: Assis
       const canImport = req.role === 'admin';
       const reply = await chat(input, canImport, account.name);
       await assertAssistantBeta(userId!, businessId!);
-      res.json(validateAssistantReply(reply, canImport, input.businessTools));
+      res.json(validateAssistantReply(reply, canImport, input.businessTools, input.documentTools, input.productSheets, input.workflows));
     } catch (error) { next(error); }
     finally { if (usage) usage.running = false; }
   });
   router.get('/access', async (req: AuthRequest, res, next) => {
     try {
       const enabled = await assistantBetaEnabled(req.userId!, req.businessId!);
-      res.json({ enabled, ...(req.query.capabilities === '1' && enabled ? { businessTools: true } : {}) });
+      res.json({ enabled, ...(req.query.capabilities === '1' && enabled ? { businessTools: true, historySync: true, documentTools: true, productSheets: true, workflows: true } : {}) });
     } catch (error) { next(error); }
   });
   router.use('/product-sheet', createReceptionModuleScanRouter(reader ?? readAssistantProductPhoto, true));

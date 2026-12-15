@@ -1,14 +1,39 @@
 import * as Sharing from 'expo-sharing';
-import { ApiError, mediaUrl, requestOnline, type Business, type Product, type SaleDetail } from './api';
+import { ApiError, mediaUrl, requestOnline, type Business, type Product, type QuoteDetail, type SaleDetail } from './api';
 import type { AssistantDocument, AssistantWrite } from './assistantBusiness';
 import { documentBusiness } from './documentBusiness';
 import { documentFileName } from './documentFileName';
 import { loadDocFonts, loadDocImages } from './docAssets';
 import { buildDeliveryNoteHtml } from './deliveryDocument';
+import { buildQuoteHtml } from './quoteDocument';
 import { assertPdfAvailable, generatePdfFile, type PreparedPdf } from './pdfFile';
 import { rememberAssistantProduct, refreshAssistantRecords } from '../offline/runtime';
 
 export type AssistantCompletion = { message: string; documents?: AssistantDocument[]; pdf?: PreparedPdf };
+
+async function documentCompletion(kind: 'quote' | 'sale', id: number, message: string, token: string, signal: AbortSignal): Promise<AssistantCompletion> {
+  const documents: AssistantDocument[] = [
+    { kind, id, label: kind === 'quote' ? 'Ver cotización' : 'Ver venta' },
+    { kind, id, label: 'Ver PDF', preview: true },
+  ];
+  try {
+    const [{ data }, { data: { business } }, fonts] = await Promise.all([
+      requestOnline<{ quote?: QuoteDetail; sale?: SaleDetail }>('/api/' + (kind === 'quote' ? 'quotes/' : 'sales/') + id, { token, signal }),
+      requestOnline<{ business: Business }>('/api/business', { token, signal }), loadDocFonts(),
+    ]);
+    const document = kind === 'quote' ? data.quote! : data.sale!;
+    const includeSeal = kind === 'quote' ? data.quote!.includeSeal : data.sale!.includeSello;
+    const images = await loadDocImages({ token, includeSeal, logoUrl: mediaUrl(business.logo_url), selloUrl: mediaUrl(business.sello_url) });
+    const base = { business: documentBusiness(business), branchName: document.branchName, fonts, images };
+    const html = kind === 'quote' ? buildQuoteHtml({ ...base, quote: data.quote! })
+      : buildDeliveryNoteHtml({ ...base, sale: data.sale!, documentType: 'sale', showPaymentSummary: false, deliveryLayout: 'lumis' });
+    const pdf = await generatePdfFile(html, documentFileName(kind, document));
+    return { message, documents, pdf };
+  } catch {
+    // The document is already committed. A failed PDF cannot turn this into a second confirmation.
+    return { message: message + ' Puedes abrir su vista previa para generar el PDF.', documents };
+  }
+}
 
 export async function confirmAssistantWrite(task: AssistantWrite, operationId: string, token: string, signal: AbortSignal): Promise<AssistantCompletion> {
   const read = <T>(path: string) => requestOnline<T>(path, { token, signal });
@@ -32,15 +57,50 @@ export async function confirmAssistantWrite(task: AssistantWrite, operationId: s
       return { message: `Precios actualizados en ${data.products.length} ${data.products.length === 1 ? 'producto' : 'productos'}.` };
     }
     case 'draft_quote': {
+      const { kind: _kind, total: _total, ...fields } = task;
       const id = await post<{ quote: { id: number } }>('/api/quotes', {
-        clientId: task.clientId, items: task.items, solicitud_id: operationId,
+        ...fields, solicitud_id: operationId,
       }).then(result => result.data.quote.id, async problem => {
         const receipt = await reconcile(problem);
         if (!receipt.quoteId) throw problem;
         return receipt.quoteId;
       });
       void refreshAssistantRecords(token).catch(() => {});
-      return { message: `Cotización #${id} guardada como borrador.`, documents: [{ kind: 'quote', id, label: 'Ver cotización' }] };
+      return documentCompletion('quote', id, `Cotización #${id} guardada como borrador.`, token, signal);
+    }
+    case 'draft_sale': {
+      const { kind: _kind, total: _total, paymentMethod, initialPayment, includeSeal, ...fields } = task;
+      const id = await post<{ sale: { id: number } }>('/api/sales', { ...fields, metodoPago: paymentMethod,
+        ...(includeSeal === undefined ? {} : { includeSello: includeSeal }), ...(initialPayment ? { pagoInicial: initialPayment } : {}) })
+        .then(result => result.data.sale.id, async problem => {
+          const receipt = await reconcile(problem);
+          if (!receipt.saleId) throw problem;
+          return receipt.saleId;
+        });
+      void refreshAssistantRecords(token).catch(() => {});
+      return documentCompletion('sale', id, `Venta #${id} guardada.`, token, signal);
+    }
+    case 'edit_quote': case 'edit_sale': {
+      const kind = task.kind === 'edit_quote' ? 'quote' : 'sale';
+      await post('/api/' + (kind === 'quote' ? 'quotes/' : 'sales/') + task.id + '/assistant-edit', {
+        patch: task.patch, changes: task.changes,
+      }, task.version).catch(async problem => {
+        const receipt = await reconcile(problem);
+        if ((kind === 'quote' ? receipt.quoteId : receipt.saleId) !== task.id) throw problem;
+      });
+      void refreshAssistantRecords(token).catch(() => {});
+      return documentCompletion(kind, task.id, `${kind === 'quote' ? 'Cotización' : 'Venta'} #${task.id} actualizada.`, token, signal);
+    }
+    case 'convert_quote': {
+      const id = await post<{ sale: { id: number } }>('/api/sales/from-quote', { quoteId: task.id, metodoPago: task.paymentMethod,
+        ...(task.initialPayment ? { pagoInicial: task.initialPayment } : {}) }, task.version)
+        .then(result => result.data.sale.id, async problem => {
+          const receipt = await reconcile(problem);
+          if (receipt.quoteId !== task.id || !receipt.saleId) throw problem;
+          return receipt.saleId;
+        });
+      void refreshAssistantRecords(token).catch(() => {});
+      return documentCompletion('sale', id, `Cotización #${task.id} convertida en venta #${id}.`, token, signal);
     }
     case 'add_payment': {
       await post('/api/sales/' + task.id + '/payments', { monto: task.monto }, task.version).catch(async problem => {

@@ -3,6 +3,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
+import { CATALOG_PDF_RANGE_BYTES, encodePdfBytes } from '../../apps/mobile/src/supplierCatalog/scan/pdfBytes';
 import { buildSupplierCatalogPdfHtml, PDF_RASTER_ERRORS } from '../../apps/mobile/src/supplierCatalog/scan/pdfRasterHtml';
 
 const jpeg = '/9j/2Q==';
@@ -33,6 +34,7 @@ function renderer() {
     '../../lib/pdfViewerAssets': { loadPdfViewerAssets: async () => ({ engine: '', worker: '', runtime: '' }) },
     './pdfRasterHtml': { buildSupplierCatalogPdfHtml, PDF_RASTER_ERRORS },
     './media': { CATALOG_MEDIA_LIMITS: { pdfBytes: 20_000_000, imageBytes: 2_000_000, pages: 50, width: 1800, height: 2600 }, validCatalogJpeg: (value: any) => value === jpeg },
+    './pdfBytes': { CATALOG_PDF_RANGE_BYTES, encodePdfBytes },
   };
   const code = ts.transpileModule(readFileSync(new URL('../../apps/mobile/src/supplierCatalog/scan/SupplierCatalogPdfRenderer.tsx', import.meta.url), 'utf8'),
     { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
@@ -55,11 +57,14 @@ test('renderer abre una vez por ID, verifica el puente y entrega una sola págin
   screen.message({ type: 'ready' }); screen.message({ type: 'ready' }); assert.equal(screen.posted.filter(value => value.type === 'open').length, 1);
   screen.message({ type: 'document', pages: 3 }); assert.deepEqual(screen.documents, [3]);
   screen.props.page = 1; screen.render(); const request = screen.posted.find(value => value.type === 'render');
-  assert.equal(request.page, 1); assert.equal(screen.reads(), 1);
+  assert.equal(request.page, 1); assert.equal(screen.reads(), 0, 'El PDF completo nunca pasa a base64 en la app.');
+  screen.message({ type: 'range', rangeRequest: 1, begin: 0, end: 8 });
+  assert.equal(screen.posted.at(-1).type, 'rangeData');
+  assert.equal(screen.posted.at(-1).base64, Buffer.from('%PDF-1.7').toString('base64'));
   screen.message({ type: 'page', requestId: request.requestId - 1, page: 1, base64: jpeg, width: 100, height: 200 }); assert.equal(screen.pages.length, 0);
   screen.message({ type: 'page', requestId: request.requestId, page: 1, base64: jpeg, width: 100, height: 200 });
   screen.message({ type: 'page', requestId: request.requestId, page: 1, base64: jpeg, width: 100, height: 200 }); assert.equal(screen.pages.length, 1);
-  screen.props.page = 2; screen.render(); assert.equal(screen.reads(), 1);
+  screen.props.page = 2; screen.render(); assert.equal(screen.reads(), 0);
   assert.equal(screen.web().allowFileAccess, false); assert.equal(screen.web().domStorageEnabled, false);
   assert.equal(screen.web().onShouldStartLoadWithRequest({ url: 'https://evil.example/' }), false);
   screen.unmount(); screen.message({ type: 'error', code: 'runtime' }); assert.deepEqual(screen.errors, []); assert.equal(screen.timers.size, 0);
@@ -73,4 +78,15 @@ test('rechaza mensajes de imagen fuera de límites y cancela en timeout sin call
   const timeout = renderer(); await timeout.load(); const timer = [...timeout.timers.values()][0]; timer();
   assert.match(timeout.errors[0], /tardando/); assert.equal(timeout.posted.at(-1).type, 'dispose');
   timeout.message({ type: 'ready' }); assert.equal(timeout.posted.filter(value => value.type === 'open').length, 0);
+});
+
+test('el transporte binario mantiene rangos exactos y rechaza lecturas fuera del archivo', async () => {
+  for (const length of [0, 1, 2, 3, 1023, 262144]) {
+    const bytes = Uint8Array.from({ length }, (_, index) => index % 256);
+    assert.equal(encodePdfBytes(bytes), Buffer.from(bytes).toString('base64'));
+  }
+  const invalid = renderer(); await invalid.load(); invalid.message({ type: 'ready' });
+  invalid.message({ type: 'range', rangeRequest: 1, begin: 0, end: 9 });
+  assert.equal(invalid.errors.length, 1);
+  assert.equal(invalid.posted.some(message => message.type === 'rangeData'), false);
 });

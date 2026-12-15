@@ -1,9 +1,12 @@
 import type { CatalogPricingRule } from './catalogPricing';
+import type { AssistantDocumentIntent } from './assistantDocuments';
+import type { AssistantProductSheetIntent } from './assistantProductSheet';
+import type { AssistantWorkflowStep } from './assistantWorkflow';
 
 export type AssistantAttachmentKind = 'photo' | 'pdf' | 'excel';
 export type AssistantChatTurn = { role: 'user' | 'assistant'; text: string };
 export const assistantTaskKinds = ['find_products', 'change_prices', 'draft_quote', 'find_sales', 'add_payment',
-  'delivery', 'receive_lot', 'dashboard', 'compare_catalog'] as const;
+  'delivery', 'receive_lot', 'dashboard', 'compare_catalog', 'find_quotes', 'draft_sale', 'edit_quote', 'edit_sale', 'convert_quote', 'product_sheet'] as const;
 export type AssistantTask = {
   kind: typeof assistantTaskKinds[number];
   query?: string | null;
@@ -17,8 +20,12 @@ export type AssistantTask = {
   period?: 'hoy' | 'semana' | 'mes' | null;
   pendingOnly?: boolean | null;
   lines?: { query: string | null; id: number | null; value: number | null }[] | null;
+  document?: AssistantDocumentIntent | null;
+  sheet?: AssistantProductSheetIntent | null;
 };
 export type AssistantChatReply = {
+  nextSteps?: AssistantWorkflowStep[];
+  cancelTask?: boolean;
   text: string;
   action: 'none' | 'product' | 'catalog';
   exportPdf: boolean;

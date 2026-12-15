@@ -10,7 +10,9 @@ import { ApiError, requestOnline, type Product } from '../lib/api';
 import { rememberAssistantProduct } from '../offline/runtime';
 import {
   ASSISTANT_CONTEXT_LIMIT, loadAssistantHistory, saveAssistantHistory, updateAssistantThread,
-  setPendingAssistantWrite, type AssistantHistory, type ConversationTurn, type PendingAssistantWrite,
+  setPendingAssistantWrite, setAssistantWorkflow, type AssistantHistory, type ConversationTurn, type PendingAssistantWrite,
+  assistantConversationMemory, syncAssistantHistory,
+  type AssistantAppearance,
 } from '../lib/assistantHistory';
 import type { AssistantBusinessResult, AssistantDocument, AssistantReference, AssistantWrite } from '../lib/assistantBusiness';
 import type { AssistantCompletion } from '../lib/assistantExecution';
@@ -18,6 +20,12 @@ import type { PreparedPdf } from '../lib/pdfFile';
 import { createSupplierCatalogId } from '../supplierCatalog/ids';
 import { AppModal } from './AppModal';
 import { PrimaryButton } from './PrimaryButton';
+import { AssistantMascot } from './AssistantMascot';
+import { AssistantPdfPreview } from './AssistantPdfPreview';
+import type { ProductSheetCandidate, ProductSheetProposal } from '../../../api/src/contracts/assistantProductSheet';
+import type { SheetPhotoContext } from '../lib/assistantProductSheet';
+import type { AssistantWorkflowArtifact } from '../../../api/src/contracts/assistantWorkflow';
+import { createAssistantWorkflow, advanceAssistantWorkflow, resolveAssistantWorkflowStep, assistantWorkflowLabel } from '../lib/assistantWorkflow';
 
 export type AssistantPhoto = { base64: string; scanId: string };
 export type AssistantAttachment = { kind: 'photo'; photo: AssistantPhoto }
@@ -29,17 +37,25 @@ type ProductReview = { state: 'review'; name: string | null; price: number | nul
 type ProductResult = ProductReview | { state: 'saved'; product: Product };
 
 export type AssistantBusinessTools = {
-  prepare(task: AssistantTask, selected: AssistantReference[], page: number, signal: AbortSignal): Promise<AssistantBusinessResult>;
+  documentActions?: boolean;
+  productSheets?: boolean;
+  workflows?: boolean;
+  prepare(task: AssistantTask, selected: AssistantReference[], page: number, signal: AbortSignal, photo?: SheetPhotoContext): Promise<AssistantBusinessResult>;
+  createSheet?(proposal: ProductSheetProposal, signal: AbortSignal, photo?: string): Promise<AssistantCompletion>;
   confirm(task: AssistantWrite, id: string, signal: AbortSignal): Promise<AssistantCompletion>;
   open(document: AssistantDocument): void;
   share(pdf: PreparedPdf): Promise<void>;
   money(value: number): string;
 };
 
-export function AssistantConversation({ visible, token, historyScope, accountName, onClose, onRevoke, onThreadChange, onAction, businessTools, children }: {
+export function AssistantConversation({ visible, token, historyScope, accountName, onClose, onRevoke, onThreadChange, onAction, businessTools, historySync = false,
+  appearance = 'mascot', onAppearanceChange, children }: {
   visible: boolean; token: string; historyScope: string; accountName?: string; onClose(): void; onRevoke(): void; onThreadChange(): void;
   onAction(action: AssistantChatReply, attachment: AssistantAttachment): boolean;
   businessTools?: AssistantBusinessTools;
+  historySync?: boolean;
+  appearance?: AssistantAppearance;
+  onAppearanceChange?(appearance: AssistantAppearance): Promise<void>;
   children?: ReactNode;
 }) {
   const { colors } = useTheme();
@@ -48,17 +64,20 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
   const [showHistory, setShowHistory] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
+  const [syncFailed, setSyncFailed] = useState(false);
   const [draft, setDraft] = useState('');
   const [reply, setReply] = useState<AssistantChatReply | null>(null);
   const [business, setBusiness] = useState<{ task: AssistantTask; result: AssistantBusinessResult; page: number } | null>(null);
   const [businessCompletion, setBusinessCompletion] = useState<AssistantCompletion | null>(null);
+  const [previewPdf, setPreviewPdf] = useState<PreparedPdf | null>(null);
   const [selection, setSelection] = useState<AssistantReference[]>([]);
   const [productReview, setProductReview] = useState<ProductReview | null>(null);
   const [productName, setProductName] = useState('');
   const [productPrice, setProductPrice] = useState('');
   const [existingProduct, setExistingProduct] = useState<number | null>(null);
   const [attachment, setAttachment] = useState<AssistantAttachment | null>(null);
-  const [sentAttachment, setSentAttachment] = useState<{ turn: ConversationTurn; value: AssistantAttachment; used: boolean } | null>(null);
+  const [sentAttachment, setSentAttachment] = useState<{ turn: ConversationTurn; value: AssistantAttachment; used: boolean;
+    sheetProduct?: Pick<ProductSheetCandidate, 'source' | 'id'> } | null>(null);
   const [showPicker, setShowPicker] = useState(false);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
@@ -69,14 +88,48 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
     if (!visible || history || loadFailed) return;
     let current = true;
     void loadAssistantHistory(historyScope).then(
-      saved => { if (current) setHistory(saved); },
+      saved => { if (current) {
+        setHistory(saved);
+        setSelection(saved.threads.find(thread => thread.id === saved.activeId)?.memory?.selectedProducts ?? []);
+      } },
       () => { if (current) setLoadFailed(true); },
     );
     return () => { current = false; };
   }, [visible, history, historyScope, loadFailed]);
+  useEffect(() => {
+    if (!visible || !historySync || !history || busy || saveFailed) return;
+    const controller = new AbortController();
+    let syncing = false;
+    const sync = async () => {
+      if (syncing || operation.current || controller.signal.aborted) return;
+      syncing = true;
+      try {
+        const saved = await syncAssistantHistory(historyScope, {
+          list: async () => (await requestOnline<{ threads: import('../../../api/src/contracts/assistantHistory').AssistantRemoteThread[] }>(
+            '/api/assistant/history', { token, signal: controller.signal, timeoutMs: 10000 })).data,
+          save: async body => (await requestOnline<import('../../../api/src/contracts/assistantHistory').AssistantHistoryResponse>(
+            '/api/assistant/history', { method: 'PUT', token, body, signal: controller.signal, timeoutMs: 10000 })).data,
+        }, controller.signal);
+        if (controller.signal.aborted) return;
+        setHistory(previous => JSON.stringify(previous) === JSON.stringify(saved) ? previous : saved);
+        setSelection(saved.threads.find(thread => thread.id === saved.activeId)?.memory?.selectedProducts ?? []);
+        setSyncFailed(false);
+      } catch (problem) {
+        if (controller.signal.aborted) return;
+        if (problem instanceof ApiError && (problem.status === 401 || problem.code === 'ASSISTANT_DISABLED')) onRevoke();
+        else setSyncFailed(true);
+      } finally { syncing = false; }
+    };
+    const initial = setTimeout(() => { void sync(); }, 750);
+    const timer = setInterval(() => { void sync(); }, 30000);
+    return () => { controller.abort(); clearTimeout(initial); clearInterval(timer); };
+    // onRevoke belongs to the account-bound host; replacing its callback must not cancel every sync.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, historySync, history, historyScope, token, busy, saveFailed]);
 
   const activeThread = history?.threads.find(thread => thread.id === history.activeId);
   const pendingBusiness = activeThread?.pendingBusiness;
+  const workflow = businessTools?.workflows ? activeThread?.workflow : undefined;
   const taskCard = pendingBusiness?.result ?? business?.result;
   const turns = activeThread?.turns ?? [];
   const persist = (next: AssistantHistory) => {
@@ -92,7 +145,8 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
     setReply(null);
     setBusiness(null);
     setBusinessCompletion(null);
-    setSelection([]);
+    setPreviewPdf(null);
+    setSelection(history.threads.find(thread => thread.id === id)?.memory?.selectedProducts ?? []);
     setProductReview(null);
     setAttachment(null);
     setSentAttachment(null);
@@ -126,7 +180,7 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
       if (source === 'document') {
         const result = await DocumentPicker.getDocumentAsync({
           type: ['application/pdf', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'text/csv', 'application/octet-stream'],
-          copyToCacheDirectory: Platform.OS !== 'android', multiple: false,
+          copyToCacheDirectory: true, multiple: false,
         });
         if (result.canceled || signal.aborted) return;
         const asset = result.assets[0];
@@ -150,11 +204,40 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
     setProductName(data.name ?? '');
     setProductPrice(data.price === null ? '' : String(data.price));
   };
-  const finishProduct = (thread: AssistantHistory, id: string, messages: ConversationTurn[], message: string) => {
-    persist(updateAssistantThread(thread, id, [...messages, { role: 'assistant', text: message }]));
+  const prepareWorkflowStep = async (saved: AssistantHistory, id: string, signal: AbortSignal) => {
+    const thread = saved.threads.find(item => item.id === id);
+    const flow = thread?.workflow;
+    if (!thread || !flow?.steps.length || !businessTools?.workflows) return;
+    const task = flow.completed ? resolveAssistantWorkflowStep(flow.steps[0], flow.artifacts) : thread.memory?.lastTask;
+    if (!task) throw Error('Para retomar el registro, vuelve a adjuntar la foto y pide los pasos pendientes.');
+    setBusy('Preparando paso ' + (flow.completed + 1) + ' de ' + flow.total + '…');
+    const prepared = await businessTools.prepare(task, [], 1, signal,
+      contextAttachment?.kind === 'photo' ? {} : sentAttachment?.value.kind === 'photo' ? sentAttachment.sheetProduct : undefined);
+    if (signal.aborted) return;
+    setBusiness({ task, result: prepared, page: 1 });
+    persist(updateAssistantThread(saved, id, thread.turns, { lastTask: task, taskStatus: 'review' }));
+  };
+  const completeWorkflowStep = async (saved: AssistantHistory, id: string, signal: AbortSignal, artifact?: AssistantWorkflowArtifact) => {
+    const flow = saved.threads.find(item => item.id === id)?.workflow;
+    if (!flow || !businessTools?.workflows) return;
+    const next = setAssistantWorkflow(saved, id, advanceAssistantWorkflow(flow, artifact));
+    // Save the confirmed outcome before reading the next step. A failed read must
+    // never put the previous write back into the confirmation queue.
+    setHistory(next);
+    try { await saveAssistantHistory(historyScope, next); }
+    catch (problem) { setSaveFailed(true); throw problem; }
+    setSaveFailed(false);
+    await prepareWorkflowStep(next, id, signal);
+  };
+  const finishProduct = async (thread: AssistantHistory, id: string, messages: ConversationTurn[], message: string, product: { id: number; name: string }, signal: AbortSignal) => {
+    const completed = updateAssistantThread(thread, id, [...messages, { role: 'assistant', text: message }], {
+      lastTask: { kind: 'product_sheet', reference: product.id, query: product.name, sheet: { source: 'products' } }, taskStatus: 'completed',
+    });
+    persist(completed);
     setProductReview(null);
     setReply(null);
-    setSentAttachment(current => current ? { ...current, used: true } : null);
+    setSentAttachment(current => current ? { ...current, used: true, sheetProduct: { source: 'products', id: String(product.id) } } : null);
+    await completeWorkflowStep(completed, id, signal, { kind: 'product', id: product.id });
   };
   const prepareProduct = async (photo: AssistantPhoto, signal: AbortSignal, thread: AssistantHistory, id: string, messages: ConversationTurn[]) => {
     setBusy('Leyendo ficha técnica…');
@@ -166,7 +249,7 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
     if (signal.aborted) return;
     if (data.state === 'review') showProductReview(data);
     else {
-      finishProduct(thread, id, messages, 'Producto registrado: ' + data.product.name);
+      await finishProduct(thread, id, messages, 'Producto registrado: ' + data.product.name, data.product, signal);
       void rememberAssistantProduct(token, data.product).catch(() => {});
     }
   };
@@ -174,7 +257,7 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
     if (!history || !activeThread || !productReview || contextAttachment?.kind !== 'photo') return;
     const matched = productReview.candidates.find(candidate => candidate.id === existingProduct);
     if (matched) {
-      finishProduct(history, activeThread.id, turns, 'Ya está en Productos: ' + matched.name + '.');
+      void run('Preparando producto…', signal => finishProduct(history, activeThread.id, turns, 'Ya está en Productos: ' + matched.name + '.', matched, signal));
       return;
     }
     const amount = productPrice.trim().replace(',', '.');
@@ -192,7 +275,7 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
       if (signal.aborted) return;
       if (data.state === 'review') showProductReview(data);
       else {
-        finishProduct(history, activeThread.id, turns, 'Producto registrado: ' + data.product.name);
+        await finishProduct(history, activeThread.id, turns, 'Producto registrado: ' + data.product.name, data.product, signal);
         void rememberAssistantProduct(token, data.product).catch(() => {});
       }
     });
@@ -210,23 +293,35 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
       await saveAssistantHistory(historyScope, queued);
       if (signal.aborted) return;
       setHistory(queued);
+      let result: AssistantCompletion;
       try {
-        const result = await businessTools.confirm(write, accepted.id, signal);
-        if (signal.aborted) return;
-        const completed = updateAssistantThread(setPendingAssistantWrite(queued, activeThread.id), activeThread.id,
-          [...turns, { role: 'assistant', text: result.message }]);
-        persist(completed);
-        setBusinessCompletion(result);
-        setBusiness(null);
-        if (write.kind === 'change_prices') setSelection([]);
+        result = await businessTools.confirm(write, accepted.id, signal);
       } catch (problem) {
         if (!signal.aborted && problem instanceof ApiError && [400, 403, 404, 409, 422].includes(problem.status) &&
+          !(pendingBusiness && problem.status === 403) &&
           !['OFFLINE_OUTCOME_UNKNOWN', 'OFFLINE_OPERATION_PENDING', 'OFFLINE_DOCUMENT_BUSY'].includes(problem.code ?? '')) {
           persist(setPendingAssistantWrite(queued, activeThread.id));
           setBusiness(null);
         }
         throw problem;
       }
+      if (signal.aborted) return;
+      const document = result.documents?.[0];
+      const completed = updateAssistantThread(setPendingAssistantWrite(queued, activeThread.id), activeThread.id,
+        [...turns, { role: 'assistant', text: result.message }], {
+          taskStatus: 'completed', selectedProducts: write.kind === 'change_prices' ? [] : selection,
+          ...(activeThread.memory?.lastTask && document ? {
+            lastTask: ['draft_quote', 'draft_sale', 'edit_quote', 'edit_sale', 'convert_quote'].includes(activeThread.memory.lastTask.kind)
+              ? { kind: document.kind === 'quote' ? 'edit_quote' : 'edit_sale', reference: document.id }
+              : { ...activeThread.memory.lastTask, reference: document.id },
+          } : {}),
+        });
+      persist(completed);
+      setBusinessCompletion(result);
+      setBusiness(null);
+      if (write.kind === 'change_prices') setSelection([]);
+      await completeWorkflowStep(completed, activeThread.id, signal, document
+        ? { kind: document.kind === 'quote' ? 'quote' : 'sale', id: document.id } : undefined);
     });
   };
   const goToBusinessPage = (page: number) => {
@@ -234,6 +329,31 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
     void run('Consultando…', async signal => {
       const result = await businessTools.prepare(business.task, selection, page, signal);
       if (!signal.aborted) setBusiness({ ...business, result, page });
+    });
+  };
+  const generateSheet = () => {
+    const sheet = taskCard?.sheet;
+    if (!history || !activeThread || !sheet || !businessTools?.createSheet) return;
+    const candidate = contextAttachment?.kind === 'photo' ? contextAttachment : sentAttachment?.value.kind === 'photo' &&
+      sentAttachment.sheetProduct?.source === sheet.product.source && sentAttachment.sheetProduct.id === sheet.product.id ? sentAttachment.value : null;
+    const photo = sheet.photo === 'attached' && candidate ? candidate.photo.base64 : undefined;
+    Keyboard.dismiss();
+    void run('Generando ficha comercial…', async signal => {
+      const result = await businessTools.createSheet!(sheet, signal, photo);
+      if (signal.aborted) return;
+      const completed = updateAssistantThread(history, activeThread.id, [...turns, { role: 'assistant', text: result.message }], {
+        taskStatus: 'completed', lastTask: { kind: 'product_sheet', query: sheet.product.name,
+          ...(sheet.product.source === 'products' ? { reference: Number(sheet.product.id) } : {}), sheet: {
+            source: sheet.product.source, ...(sheet.product.source === 'reception' ? { receptionId: sheet.product.id } : {}),
+            photo: sheet.photo, includePrice: sheet.includePrice, price: sheet.price, note: sheet.note,
+          } },
+      });
+      persist(completed);
+      if (sheet.photo === 'attached') setSentAttachment(current => current ? { ...current, used: true,
+        sheetProduct: { source: sheet.product.source, id: sheet.product.id } } : current);
+      setBusinessCompletion(result); setBusiness(null);
+      await completeWorkflowStep(completed, activeThread.id, signal,
+        sheet.product.source === 'products' ? { kind: 'product', id: Number(sheet.product.id) } : undefined);
     });
   };
   const send = () => {
@@ -247,26 +367,38 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
       };
       const messages = [...turns, turn];
       setReply(null);
-      setBusiness(current => current?.result.write ? null : current);
       setBusinessCompletion(null);
-      setProductReview(null);
       const result = await requestOnline<AssistantChatReply>('/api/assistant/chat', {
-        method: 'POST', token, signal, timeoutMs: contextAttachment?.kind === 'photo' ? 42000 : 26000,
+        method: 'POST', token, signal, timeoutMs: businessTools?.documentActions ? 68000 : contextAttachment?.kind === 'photo' ? 42000 : 26000,
         body: {
           turns: messages.slice(-ASSISTANT_CONTEXT_LIMIT).map(message => ({
             role: message.role, text: (message.text + (message.context ? '\n' + message.context : '')).slice(0, 1000),
           })),
           attachment: contextAttachment?.kind ?? null,
+          ...(historySync ? { memory: assistantConversationMemory(activeThread, messages) } : {}),
           ...(businessTools ? { businessTools: true, selectedProducts: selection.map(row => ({ ...row, name: row.name.slice(0, 150) })) } : {}),
+          ...(businessTools?.documentActions ? { documentTools: true } : {}),
+          ...(businessTools?.productSheets ? { productSheets: true,
+            ...(attachment?.kind !== 'photo' && sentAttachment?.sheetProduct ? { availableSheetPhoto: sentAttachment.sheetProduct } : {}),
+          } : {}),
+          ...(businessTools?.workflows ? { workflows: true, ...(workflow && workflow.completed < workflow.total ? { workflowContext: workflow } : {}) } : {}),
           ...(contextAttachment?.kind === 'photo' ? { photoBase64: contextAttachment.photo.base64 } : {}),
         },
       });
       if (signal.aborted) return;
       const id = activeThread?.id ?? createSupplierCatalogId();
       const transcript = [...messages, { role: 'assistant' as const, text: result.data.text }];
-      const nextHistory = updateAssistantThread(history, id, transcript);
+      let nextHistory = updateAssistantThread(history, id, transcript, result.data.cancelTask
+        ? { lastTask: undefined, taskStatus: 'cancelled', selectedProducts: [] }
+        : result.data.task ? { lastTask: result.data.task, taskStatus: 'review', selectedProducts: selection } : undefined);
+      if (result.data.cancelTask || result.data.task || result.data.action !== 'none') {
+        setBusiness(null); setProductReview(null);
+        nextHistory = setAssistantWorkflow(nextHistory, id, businessTools?.workflows && !result.data.cancelTask ? createAssistantWorkflow(result.data.nextSteps) : undefined);
+        if (result.data.action === 'product') nextHistory = updateAssistantThread(nextHistory, id, transcript, { lastTask: undefined, taskStatus: 'review' });
+      }
       persist(nextHistory);
       setReply(result.data);
+      if (result.data.cancelTask) { setBusiness(null); setSelection([]); }
       if (attachment) { setSentAttachment({ turn, value: attachment, used: false }); setAttachment(null); }
       setDraft('');
       if (result.data.action === 'product' && contextAttachment?.kind === 'photo') {
@@ -281,10 +413,12 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
       if (businessTools && result.data.action === 'none' && result.data.task) {
         const task = result.data.task;
         setBusy('Consultando…');
-        const prepared = await businessTools.prepare(task, selection, 1, signal);
+        const prepared = await businessTools.prepare(task, selection, 1, signal,
+          contextAttachment?.kind === 'photo' ? {} : sentAttachment?.value.kind === 'photo' ? sentAttachment.sheetProduct : undefined);
         if (signal.aborted) return;
         setBusiness({ task, result: prepared, page: 1 });
-        const context = [prepared.message, ...(prepared.products?.slice(0, 6).map(row => `#${row.id} ${row.name}`) ?? [])].join(' · ').slice(0, 350);
+        const context = [prepared.message, ...(prepared.products?.slice(0, 6).map(row => `#${row.id} ${row.name}`) ?? []),
+          ...(businessTools.documentActions ? prepared.lines?.slice(0, 6) ?? [] : [])].join(' · ').slice(0, 350);
         persist(updateAssistantThread(nextHistory, id, [...messages, { role: 'assistant', text: result.data.text, context }]));
       }
     });
@@ -292,12 +426,19 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
 
   const ready = !attachment && !!contextAttachment && (reply?.action === 'product' ? contextAttachment.kind === 'photo'
     : reply?.action === 'catalog' && contextAttachment.kind !== 'photo');
+  const cancelWorkflow = () => {
+    if (!history || !activeThread || pendingBusiness || operation.current) return;
+    persist(setAssistantWorkflow(updateAssistantThread(history, activeThread.id,
+      [...turns, { role: 'assistant', text: 'Pasos pendientes cancelados. Lo que ya confirmaste se conserva.' }], { taskStatus: 'cancelled' }), activeThread.id));
+    setBusiness(null); setProductReview(null); setReply(null); setError('');
+  };
 
   return <AppModal visible={visible} onRequestClose={() => { if (!operation.current) onClose(); }}>
     <KeyboardAvoidingView style={[styles.screen, { backgroundColor: colors.background, paddingTop: insets.top, paddingBottom: insets.bottom }]}
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
       <View style={[styles.header, { borderColor: colors.border }]}>
-        <View style={[styles.mark, { backgroundColor: colors.primary + '18' }]}><Ionicons name="sparkles-outline" size={21} color={colors.primary} /></View>
+        <View style={[styles.mark, { backgroundColor: colors.primary + '18' }]}>{appearance === 'mascot' ? <AssistantMascot size={44} />
+          : <Ionicons name="sparkles-outline" size={21} color={colors.primary} />}</View>
         <Text accessibilityRole="header" numberOfLines={1} style={[styles.title, { color: colors.text }]}>Asistente Lumis · Beta</Text>
         <Pressable accessibilityRole="button" accessibilityLabel="Historial de chats" accessibilityState={{ expanded: showHistory }}
           style={styles.icon} disabled={!!busy || !history} onPress={() => { Keyboard.dismiss(); setShowPicker(false); setShowHistory(value => !value); }}>
@@ -309,6 +450,27 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
       </View>
       {showHistory && history ? <ScrollView style={styles.thread} contentContainerStyle={styles.messages} keyboardShouldPersistTaps="handled">
         <PrimaryButton title="Nuevo chat" onPress={() => selectThread(null)} />
+        {onAppearanceChange && <View style={[styles.action, { borderColor: colors.border }]}>
+          <Text style={[styles.label, { color: colors.text }]}>Apariencia del asistente</Text>
+          <View style={styles.row}>{(['mascot', 'icon'] as const).map(mode => <Pressable key={mode} accessibilityRole="radio"
+            accessibilityLabel={mode === 'mascot' ? 'Usar mascota' : 'Usar icono clásico'} accessibilityState={{ checked: appearance === mode }}
+            style={[styles.appearanceChoice, { borderColor: appearance === mode ? colors.primary : colors.border,
+              backgroundColor: appearance === mode ? colors.primary + '12' : colors.surface }]} disabled={!!busy}
+            onPress={() => { void run('Guardando apariencia…', async () => {
+              await onAppearanceChange(mode);
+              // Keep the latest preference when this conversation next saves or syncs.
+              setHistory(previous => previous ? { ...previous, appearance: mode } : previous);
+            }); }}>
+            {mode === 'mascot' ? <AssistantMascot size={30} /> : <Ionicons name="chatbubble-ellipses-outline" size={24} color={colors.primary} />}
+            <Text style={{ color: colors.text }}>{mode === 'mascot' ? 'Mascota' : 'Icono clásico'}</Text>
+          </Pressable>)}</View>
+        </View>}
+        {historySync && <View style={styles.row}>
+          <Ionicons name={syncFailed ? 'cloud-offline-outline' : 'cloud-outline'} size={18} color={colors.muted} />
+          <Text style={{ color: colors.muted, flex: 1 }}>{syncFailed
+            ? 'Guardado en este teléfono. Reintentaremos la sincronización al recuperar la conexión.'
+            : 'Historial de tu cuenta. Las fotos y los archivos se adjuntan de nuevo al retomar otro día.'}</Text>
+        </View>}
         {history.threads.length ? history.threads.map(thread => <Pressable key={thread.id} accessibilityRole="button"
           accessibilityState={{ selected: thread.id === history.activeId }} onPress={() => selectThread(thread.id)}
           style={[styles.historyItem, { backgroundColor: colors.surface }]}>
@@ -324,7 +486,8 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
           : <ActivityIndicator accessibilityLabel="Cargando historial" color={colors.primary} />)}
         {!!history && !turns.length && <View style={[styles.bubble, { backgroundColor: colors.surface }]}>
           <Text style={[styles.message, { color: colors.text }]}>{firstName ? 'Hola, ' + firstName + '.' : 'Hola.'} {businessTools
-            ? 'Puedes buscar productos, preparar una cotización o adjuntar una ficha técnica.'
+            ? businessTools.documentActions ? 'Puedes crear y editar cotizaciones y ventas escribiendo, buscar productos o adjuntar una ficha técnica.'
+              : 'Puedes buscar productos, preparar una cotización o adjuntar una ficha técnica.'
             : 'Escribe qué necesitas. Puedes adjuntar una ficha técnica o un archivo para Mi catálogo.'}</Text>
         </View>}
         {turns.map((turn, index) => <View key={index} style={[styles.bubble, turn.role === 'user' && styles.mine,
@@ -366,6 +529,20 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
           {reply.exportPdf && <Text style={{ color: colors.muted }}>Generar PDF con el logo de la empresa.</Text>}
           {!ready && <Text style={{ color: colors.muted }}>Adjunta y envía el PDF o Excel del proveedor.</Text>}
         </View>}
+        {workflow && <View accessibilityLabel="Progreso de tarea encadenada" style={[styles.action, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+          <View style={styles.row}><Ionicons name={workflow.completed === workflow.total ? 'checkmark-circle-outline' : 'git-branch-outline'} size={20} color={colors.primary} />
+            <Text style={[styles.label, { color: colors.text }]}>{workflow.completed === workflow.total ? 'Tarea completada' : `Paso ${workflow.completed + 1} de ${workflow.total}`}</Text>
+          </View>
+          {!!workflow.steps.length && <>
+            <Text style={{ color: colors.muted, fontFamily: 'Poppins', fontSize: 12 }}>
+              {workflow.completed ? 'Ahora y después: ' : 'Después de confirmar: '}{workflow.steps.map(step => assistantWorkflowLabel(step.task)).join(' → ')}
+            </Text>
+            {!taskCard && !productReview && !pendingBusiness && history && activeThread && <PrimaryButton title="Continuar tarea" disabled={!!busy || saveFailed}
+              onPress={() => { void run('Retomando tarea…', signal => prepareWorkflowStep(history, activeThread.id, signal)); }} />}
+            <Pressable accessibilityRole="button" accessibilityLabel="Cancelar pasos pendientes" disabled={!!busy || !!pendingBusiness}
+              onPress={cancelWorkflow} style={styles.workflowCancel}><Text style={{ color: colors.muted, fontFamily: 'Poppins', fontSize: 12 }}>Cancelar pasos pendientes</Text></Pressable>
+          </>}
+        </View>}
         {taskCard && businessTools && <View style={[styles.action, { borderColor: colors.border }]}>
           <Text style={[styles.label, { color: colors.text }]}>{taskCard.message}</Text>
           {taskCard.lines?.map((line, index) => <Text key={index} style={{ color: colors.text }}>{line}</Text>)}
@@ -374,8 +551,12 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
             const detail = [row.codigoInterno, row.description, row.marca, row.procedencia].filter(Boolean).join(' · ');
             return <Pressable key={row.id} accessibilityRole="checkbox" accessibilityState={{ checked: selected }}
               disabled={!!busy || (!selected && selection.length >= 16)}
-              style={[styles.businessRow, { borderColor: colors.border }]} onPress={() => setSelection(current => selected
-                ? current.filter(item => item.id !== row.id) : current.length < 16 ? [...current, { id: row.id, name: row.name }] : current)}>
+              style={[styles.businessRow, { borderColor: colors.border }]} onPress={() => {
+                const next = selected ? selection.filter(item => item.id !== row.id)
+                  : selection.length < 16 ? [...selection, { id: row.id, name: row.name }] : selection;
+                setSelection(next);
+                if (history && activeThread) persist(updateAssistantThread(history, activeThread.id, turns, { selectedProducts: next }));
+              }}>
               <Ionicons name={selected ? 'checkbox' : 'square-outline'} color={colors.primary} size={22} />
               <View style={styles.businessText}>
                 <Text style={[styles.label, { color: colors.text }]}>{row.name} · #{row.id}</Text>
@@ -391,13 +572,19 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
           {business && taskCard.more && <PrimaryButton title="Página siguiente" onPress={() => goToBusinessPage(business.page + 1)} disabled={!!busy} />}
           {pendingBusiness && <Text style={{ color: colors.muted }}>Esta confirmación sigue pendiente. Puedes retomarla aquí.</Text>}
           {taskCard.write && <PrimaryButton title={pendingBusiness ? 'Retomar confirmación' : 'Confirmar'} onPress={confirmBusiness} disabled={!!busy} />}
+          {taskCard.sheet && businessTools.createSheet && <>
+            {taskCard.sheet.includePrice && <Text style={[styles.label, { color: colors.primary }]}>{businessTools.money(taskCard.sheet.price ?? 0)}</Text>}
+            <PrimaryButton title="Confirmar ficha" onPress={generateSheet} disabled={!!busy} />
+          </>}
         </View>}
         {businessCompletion && businessTools && <View style={styles.action}>
+          {businessCompletion.pdf && !businessCompletion.documents?.some(document => document.preview) &&
+            <PrimaryButton title="Ver PDF" disabled={!!busy} onPress={() => setPreviewPdf(businessCompletion.pdf!)} />}
           {businessCompletion.pdf && <PrimaryButton title="Compartir PDF" disabled={!!busy} onPress={() => {
             const pdf = businessCompletion.pdf!;
             void run('Abriendo opciones para compartir…', () => businessTools.share(pdf));
           }} />}
-          {businessCompletion.documents?.map(document => <PrimaryButton key={document.kind + document.id} title={document.label} disabled={!!busy}
+          {businessCompletion.documents?.map(document => <PrimaryButton key={document.kind + document.id + (document.preview ? ':pdf' : '')} title={document.label} disabled={!!busy}
             onPress={() => businessTools.open(document)} />)}
         </View>}
         {children}
@@ -442,6 +629,8 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
       </View>
       </View>
     </KeyboardAvoidingView>
+    {previewPdf && businessTools && <AssistantPdfPreview key={previewPdf.uri} pdf={previewPdf} onClose={() => setPreviewPdf(null)}
+      onShare={() => businessTools.share(previewPdf)} />}
   </AppModal>;
 }
 
@@ -464,10 +653,12 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   historyItem: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderRadius: 14, minHeight: 52 },
   historyTitle: { flex: 1, fontFamily: 'Poppins', fontSize: 14 },
+  appearanceChoice: { flex: 1, minHeight: 60, borderWidth: 1, borderRadius: 14, padding: 10, alignItems: 'center', justifyContent: 'center', gap: 6 },
   icon: { minWidth: 44, minHeight: 44, paddingHorizontal: 8, justifyContent: 'center', alignItems: 'center' },
   input: { flex: 1, minHeight: 44, maxHeight: 110, borderRadius: 14, paddingHorizontal: 12, paddingVertical: 10, fontFamily: 'Poppins', fontSize: 14 },
   reviewInput: { flex: 0 },
   businessRow: { flexDirection: 'row', alignItems: 'center', minHeight: 44, gap: 8, paddingVertical: 8, borderTopWidth: StyleSheet.hairlineWidth },
   businessText: { flex: 1, gap: 3 },
   businessLink: { minHeight: 44, justifyContent: 'center' },
+  workflowCancel: { minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start' },
 });

@@ -4,6 +4,10 @@ import { calculateProductPpp, type CatalogAddLotOperation, type CatalogSnapshot 
 import { localCatalogDay } from '../../../recepcion/src/lib/catalogDate';
 import { compareCatalogUpdate } from '../supplierCatalog/updates/model';
 import type { Client, DashboardStats, Product, QuoteItemInput, SaleDetail } from './api';
+import type { AssistantCreateDocument, AssistantDocumentChange, AssistantDocumentPatch } from '../../../api/src/contracts/assistantDocuments';
+import { prepareAssistantDocumentTask } from './assistantDocuments';
+import { prepareAssistantProductSheet, type SheetPhotoContext } from './assistantProductSheet';
+import type { ProductSheetProposal } from '../../../api/src/contracts/assistantProductSheet';
 
 const endpoint = '/api/assistant/tasks';
 export const assistantSelectionLimit = 16;
@@ -12,11 +16,14 @@ export type AssistantRead = <T>(path: string) => Promise<{ data: T; version?: st
 type ProductPage = { products: Product[]; total: number; pageSize: number };
 type SaleMatch = { id: number; clientName: string | null; total: number; balance: number };
 type SalePage = { sales: SaleMatch[]; count: number; sold: number; receivable: number; pageSize: number };
-export type AssistantDocument = { kind: 'sale' | 'quote' | 'delivery'; id: number; label: string };
+export type AssistantDocument = { kind: 'sale' | 'quote' | 'delivery'; id: number; label: string; preview?: boolean };
 export type PriceChange = { id: number; previous: number; price: number };
 export type AssistantWrite =
   | { kind: 'change_prices'; changes: PriceChange[] }
-  | { kind: 'draft_quote'; clientId: number; items: QuoteItemInput[]; total: number }
+  | ({ kind: 'draft_quote' } & AssistantCreateDocument)
+  | ({ kind: 'draft_sale'; paymentMethod: SaleDetail['metodoPago']; initialPayment?: number } & AssistantCreateDocument)
+  | { kind: 'edit_quote' | 'edit_sale'; id: number; version: string; patch: AssistantDocumentPatch; changes: AssistantDocumentChange[]; total: number }
+  | { kind: 'convert_quote'; id: number; version: string; paymentMethod: SaleDetail['metodoPago']; initialPayment?: number }
   | { kind: 'add_payment'; id: number; monto: number; version?: string }
   | { kind: 'delivery'; id: number; delivered: boolean; version?: string }
   | { kind: 'receive_lot'; operation: CatalogAddLotOperation };
@@ -27,6 +34,7 @@ export type AssistantBusinessResult = {
   documents?: AssistantDocument[];
   more?: boolean;
   write?: AssistantWrite;
+  sheet?: ProductSheetProposal;
 };
 
 const queryPath = (path: string, values: Record<string, string | number | undefined | null>) => {
@@ -66,6 +74,7 @@ export function compareAssistantCatalogs(older: string, items: readonly Supplier
 export async function prepareAssistantBusinessTask(task: AssistantTask, options: {
   read: AssistantRead; selected: AssistantReference[]; admin: boolean; money(value: number): string;
   catalog: SupplierCatalogSnapshot; createId(): string; page?: number;
+  sheetPhoto?: SheetPhotoContext;
 }): Promise<AssistantBusinessResult> {
   const { read, selected, admin, money: format, catalog, createId, page = 1 } = options;
   const products = async (search?: string | null, ids?: number[]) => (await read<ProductPage>(
@@ -94,6 +103,9 @@ export async function prepareAssistantBusinessTask(task: AssistantTask, options:
   };
 
   switch (task.kind) {
+    case 'product_sheet': return prepareAssistantProductSheet(task, read, selected, options.sheetPhoto);
+    case 'find_quotes': case 'draft_sale': case 'edit_quote': case 'edit_sale': case 'convert_quote':
+      return prepareAssistantDocumentTask(task, { read, findProduct, money: format, page });
     case 'find_products': {
       const result = await products(task.query);
       return { message: result.total ? `${result.total} productos encontrados · página ${page}.` : 'No encontré productos con esa búsqueda.',
@@ -125,6 +137,7 @@ export async function prepareAssistantBusinessTask(task: AssistantTask, options:
         : { message: 'Los productos ya tienen esos precios.' };
     }
     case 'draft_quote': {
+      if (task.document) return prepareAssistantDocumentTask(task, { read, findProduct, money: format, page });
       if (!task.client || !task.lines?.length) return { message: 'Indícame el cliente y qué productos con sus cantidades debe llevar la cotización.' };
       const { data } = await read<{ clients: Client[]; meta?: { total: number } }>(queryPath('/api/clients', { search: task.client, page: 1 }));
       const candidates = matches(data.clients, task.client);

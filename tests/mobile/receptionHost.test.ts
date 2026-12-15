@@ -124,7 +124,7 @@ function screens(permissions: ReceptionHostPermissions, integrated = true) {
 }
 
 const viewer: ReceptionHostPermissions = { readCatalog: true, writeCatalog: false, viewCosts: false, markArt: false, manageAccess: false, scan: false };
-test('el inicio de consulta muestra su rol real, oculta escrituras y vuelve a Lumis sin ofrecer otra sesión', () => {
+test('Recepción integrada se presenta como módulo sin saludo, empresa, usuarios ni otra sesión', () => {
   const ui = screens(viewer);
   const tree = nodes(ui.HomeScreen({
     user: { name: 'Vendedor', role: 'designer', businessName: 'Empresa antigua', textSize: 'normal' }, status: 'online',
@@ -132,16 +132,19 @@ test('el inicio de consulta muestra su rol real, oculta escrituras y vuelve a Lu
     onCreateProduct() {}, onOpenProductionCost() {},
   }));
   const labels = tree.map(node => node.props?.label ?? node.props?.title).filter(Boolean);
-  assert.ok(labels.includes('Volver a Lumis'));
+  assert.ok(labels.includes('Recepción'));
   assert.ok(labels.includes('Productos'));
   assert.ok(!labels.includes('Cerrar sesión'));
   assert.ok(!labels.includes('Registrar producto'));
   assert.ok(!labels.includes('Costos de producción'));
   assert.ok(!labels.includes('Usuarios de la empresa'));
-  assert.ok(tree.some(node => node.props?.children === 'Consulta'));
-  assert.ok(tree.some(node => node.props?.children === 'Empresa del usuario'));
-  const spoken = tree.find(node => node.type === 'ReadAloudButton');
-  assert.match(spoken.props.text, /Consulta las fichas/);
+  assert.ok(!labels.includes('Volver a Lumis'));
+  assert.ok(!labels.includes('Ajustes'));
+  assert.ok(!tree.some(node => node.props?.children === 'Consulta'));
+  assert.ok(!tree.some(node => node.type === 'BrandMark'));
+  assert.ok(!tree.some(node => node.props?.children === 'Empresa del usuario'));
+  assert.ok(!JSON.stringify(tree).includes('Hola,'));
+  assert.ok(tree.some(node => node.props?.accessibilityLabel === 'Preferencias de Recepción'));
 });
 
 test('los botones primarios usan el contraste de marca y la APK independiente conserva Cerrar sesión', () => {

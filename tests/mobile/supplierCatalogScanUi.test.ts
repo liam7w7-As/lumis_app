@@ -61,6 +61,21 @@ test('PDF, galería y cámara delegan la selección; leer y guardar están fuera
   assert.equal(screen.all().some(node => node.type === 'FlatList' || node.type === 'ScrollView'), false);
 });
 
+test('los bloques pueden pausarse y finalizarse parcialmente solo con una confirmación explícita', () => {
+  const screen = review({ pdfProgress: { current: 11, total: 200, paused: true, skipped: 6 }, canSave: false,
+    onContinuePdf: () => screen.calls.push(['continue-pdf']), onFinishPdf: () => screen.calls.push(['finish-pdf']) });
+  screen.press('Continuar con el siguiente bloque');
+  assert.deepEqual(screen.calls, [['continue-pdf']]);
+  screen.press('Finalizar con lo leído');
+  assert.equal(screen.calls.length, 1);
+  assert.match(screen.notices[0][1], /desde la 11/);
+  screen.notices[0][2][1].onPress();
+  assert.deepEqual(screen.calls.at(-1), ['finish-pdf']);
+  const active = review({ busy: true, pdfProgress: { current: 15, total: 200, paused: false, skipped: 6 } });
+  active.press('Pausar lectura');
+  assert.deepEqual(active.calls, [['pause']]);
+});
+
 test('al cambiar grupo vuelve al encabezado y conserva el scroll al editar una fila', () => {
   const screen = review({ rows: scanRows(45) }), calls: any[] = [];
   screen.main().scrollRef.current = { scrollTo: (value: unknown) => calls.push(value) };

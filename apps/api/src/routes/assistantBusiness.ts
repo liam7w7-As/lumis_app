@@ -8,6 +8,7 @@ import { dashboardRange } from '../lib/dashboard';
 import { assertWritable } from '../lib/licenses';
 import { ApiError, conflict, notFound } from '../middlewares/errorHandler';
 import type { AuthRequest } from '../middlewares/requireAuth';
+import { assistantProductSheetRouter } from './assistantProductSheet';
 
 const id = z.number().int().positive().safe();
 const search = z.string().trim().max(150).default('');
@@ -24,6 +25,7 @@ assistantBusinessRouter.use(async (req: AuthRequest, _res, next) => {
   try { await assertAssistantBeta(req.userId!, req.businessId!); next(); }
   catch (error) { next(error); }
 });
+assistantBusinessRouter.use(assistantProductSheetRouter);
 
 assistantBusinessRouter.get('/receipts/:id', async (req: AuthRequest, res, next) => {
   try {
@@ -126,5 +128,36 @@ assistantBusinessRouter.get('/sales', async (req: AuthRequest, res, next) => {
     ]);
     res.json({ sales: rows.map(row => ({ ...row, id: Number(row.id), total: Number(row.total), balance: Number(row.balance) })),
       count: Number(totals[0].count), sold: Number(totals[0].sold), receivable: Number(totals[0].receivable), pageSize });
+  } catch (error) { next(error); }
+});
+
+assistantBusinessRouter.get('/quotes', async (req: AuthRequest, res, next) => {
+  try {
+    const input = z.object({ search, page, id: z.coerce.number().pipe(id).optional() }).strict().parse(req.query);
+    const clientName = 'COALESCE(q.client_name_override,c.name)';
+    const where = 'q.business_id=?' + (input.id === undefined ? '' : ' AND q.id=?') +
+      (input.search ? ' AND ' + clientName + " COLLATE utf8mb4_unicode_ci LIKE ? ESCAPE '!'" : '');
+    const params = [req.businessId, ...(input.id === undefined ? [] : [input.id]), ...(input.search ? [literal(input.search)] : [])];
+    const from = ' FROM quotes q LEFT JOIN clients c ON c.id=q.client_id AND c.business_id=q.business_id WHERE ' + where;
+    const [[counts], [rows]] = await Promise.all([
+      pool.query<RowDataPacket[]>('SELECT COUNT(*) AS count' + from, params),
+      pool.query<RowDataPacket[]>('SELECT q.id,' + clientName + ' AS clientName,q.status,q.total,q.created_at AS createdAt' + from +
+        ' ORDER BY q.created_at DESC,q.id DESC LIMIT ? OFFSET ?', [...params, pageSize, (input.page - 1) * pageSize]),
+    ]);
+    res.json({ quotes: rows.map(row => ({ ...row, id: Number(row.id), total: Number(row.total) })), count: Number(counts[0].count), pageSize });
+  } catch (error) { next(error); }
+});
+
+assistantBusinessRouter.get('/clients', async (req: AuthRequest, res, next) => {
+  try {
+    const input = z.object({ search, id: z.coerce.number().pipe(id).optional(), page }).strict().parse(req.query);
+    const where = 'business_id=?' + (input.id === undefined ? '' : ' AND id=?') + (input.search ? " AND name COLLATE utf8mb4_unicode_ci LIKE ? ESCAPE '!'" : '');
+    const params = [req.businessId, ...(input.id === undefined ? [] : [input.id]), ...(input.search ? [literal(input.search)] : [])];
+    const [[counts], [rows]] = await Promise.all([
+      pool.query<RowDataPacket[]>('SELECT COUNT(*) AS total FROM clients WHERE ' + where, params),
+      pool.query<RowDataPacket[]>('SELECT id,name,phone,email,address FROM clients WHERE ' + where +
+        ' ORDER BY (name COLLATE utf8mb4_unicode_ci=?) DESC,name,id LIMIT ? OFFSET ?', [...params, input.search, pageSize, (input.page - 1) * pageSize]),
+    ]);
+    res.json({ clients: rows.map(row => ({ ...row, id: Number(row.id) })), meta: { total: Number(counts[0].total) } });
   } catch (error) { next(error); }
 });

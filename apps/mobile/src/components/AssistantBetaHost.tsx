@@ -11,6 +11,7 @@ import { requestOnline, ApiError } from '../lib/api';
 import { API_URL, IS_NOVALED } from '../lib/backend';
 import { prepareAssistantBusinessTask } from '../lib/assistantBusiness';
 import { confirmAssistantWrite, shareAssistantPdf } from '../lib/assistantExecution';
+import { createAssistantProductSheet } from '../lib/assistantProductSheetExecution';
 import { useReceptionCatalog } from '../../../recepcion/src/context/ReceptionCatalogProvider';
 import { useSupplierCatalog } from '../supplierCatalog/SupplierCatalogProvider';
 import { AssistantConversation, type AssistantAttachment } from './AssistantConversation';
@@ -18,6 +19,8 @@ import { SupplierCatalogExport } from '../supplierCatalog/export/SupplierCatalog
 import { SupplierCatalogQuickImport } from '../supplierCatalog/ui/SupplierCatalogQuickImport';
 import { createSupplierCatalogId } from '../supplierCatalog/ids';
 import { PrimaryButton } from './PrimaryButton';
+import { AssistantMascot } from './AssistantMascot';
+import { loadAssistantHistory, saveAssistantAppearance, type AssistantAppearance } from '../lib/assistantHistory';
 
 const endpoint = '/api/assistant';
 
@@ -35,6 +38,11 @@ function AssistantAccess({ token, historyScope }: { token: string; historyScope:
   const path = usePathname();
   const [enabled, setEnabled] = useState(false);
   const [businessEnabled, setBusinessEnabled] = useState(false);
+  const [documentsEnabled, setDocumentsEnabled] = useState(false);
+  const [sheetsEnabled, setSheetsEnabled] = useState(false);
+  const [workflowsEnabled, setWorkflowsEnabled] = useState(false);
+  const [historySync, setHistorySync] = useState(false);
+  const [appearance, setAppearance] = useState<AssistantAppearance>('mascot');
   const [open, setOpen] = useState(false);
   const [savedCatalog, setSavedCatalog] = useState<string | null>(null);
   const [activity, setActivity] = useState('');
@@ -54,12 +62,20 @@ function AssistantAccess({ token, historyScope }: { token: string; historyScope:
     const result = (async () => {
       let allowed: boolean;
       let businessTools = false;
+      let documentTools = false;
+      let productSheets = false;
+      let workflows = false;
+      let historyEnabled = false;
       try {
-        const { data } = await requestOnline<{ enabled: boolean; businessTools?: boolean }>(endpoint + '/access?capabilities=1', {
+        const { data } = await requestOnline<{ enabled: boolean; businessTools?: boolean; historySync?: boolean; documentTools?: boolean; productSheets?: boolean; workflows?: boolean }>(endpoint + '/access?capabilities=1', {
           token, timeoutMs: 6000, signal: controller.signal,
         });
         allowed = data?.enabled === true;
         businessTools = data?.businessTools === true;
+        documentTools = data?.documentTools === true;
+        productSheets = data?.productSheets === true;
+        workflows = data?.workflows === true;
+        historyEnabled = data?.historySync === true;
       } catch (error) {
         if (!(error instanceof ApiError) || ![401, 403, 404].includes(error.status)) return false;
         allowed = false;
@@ -67,6 +83,10 @@ function AssistantAccess({ token, historyScope }: { token: string; historyScope:
       if (controller.signal.aborted) return false;
       setEnabled(allowed);
       setBusinessEnabled(allowed && businessTools);
+      setDocumentsEnabled(allowed && documentTools);
+      setSheetsEnabled(allowed && productSheets);
+      setWorkflowsEnabled(allowed && workflows && businessTools && documentTools && productSheets);
+      setHistorySync(allowed && historyEnabled);
       if (!allowed) { setOpen(false); setTaskAttachment(null); setSavedCatalog(null); }
       return allowed;
     })().finally(() => {
@@ -75,6 +95,13 @@ function AssistantAccess({ token, historyScope }: { token: string; historyScope:
     verification.current = { controller, result };
     return result;
   }, [token]);
+  useEffect(() => {
+    let active = true;
+    void loadAssistantHistory(historyScope).then(saved => {
+      if (active) setAppearance(saved.appearance ?? 'mascot');
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [historyScope]);
   const authorize = useCallback(async () => {
     if (!await check()) throw new Error('Conéctate para verificar que tu acceso al asistente sigue activo.');
   }, [check]);
@@ -92,13 +119,22 @@ function AssistantAccess({ token, historyScope }: { token: string; historyScope:
   return <>
     <Pressable accessibilityRole="button" accessibilityLabel="Abrir Asistente Lumis"
       onPress={() => { void check().then(allowed => { if (allowed) setOpen(true); }); }}
-      style={[styles.launcher, launcherSide, { bottom: insets.bottom + 16, backgroundColor: colors.primary }]}>
-      <Ionicons name="chatbubble-ellipses-outline" size={23} color={colors.onPrimary} />
+      style={[styles.launcher, launcherSide, { bottom: insets.bottom + 16, backgroundColor: appearance === 'mascot' ? colors.surface : colors.primary }]}>
+      {appearance === 'mascot' ? <AssistantMascot size={46} /> : <Ionicons name="chatbubble-ellipses-outline" size={23} color={colors.onPrimary} />}
     </Pressable>
-    <AssistantConversation visible={open} token={token} historyScope={historyScope} accountName={user?.name}
+    <AssistantConversation visible={open} token={token} historyScope={historyScope} accountName={user?.name} historySync={historySync}
+      appearance={appearance} onAppearanceChange={async mode => {
+        await saveAssistantAppearance(historyScope, mode);
+        setAppearance(mode);
+      }}
       onClose={() => setOpen(false)} onRevoke={revoke} onThreadChange={() => { setActivity(''); setSavedCatalog(null); setTaskAttachment(null); }}
       businessTools={businessEnabled ? {
-        prepare: (task, selected, page, signal) => prepareAssistantBusinessTask(task, {
+        documentActions: documentsEnabled,
+        productSheets: sheetsEnabled,
+        workflows: workflowsEnabled,
+        createSheet: sheetsEnabled ? (proposal, signal, photo) => createAssistantProductSheet(proposal, token, signal, photo) : undefined,
+        prepare: (task, selected, page, signal, sheetPhoto) => prepareAssistantBusinessTask(task, {
+          sheetPhoto,
           selected, page, admin: user?.role === 'admin', money, catalog: snapshot, createId: createSupplierCatalogId,
           read: target => requestOnline(target, { token, signal }),
         }),
@@ -110,7 +146,9 @@ function AssistantAccess({ token, historyScope }: { token: string; historyScope:
         open: document => {
           setOpen(false);
           const id = String(document.id);
-          if (document.kind === 'quote') router.push({ pathname: '/quotes/[id]', params: { id } });
+          if (document.preview && document.kind === 'quote') router.push({ pathname: '/quotes/[id]/preview', params: { id } });
+          else if (document.preview && document.kind === 'sale') router.push({ pathname: '/pos/[id]/preview', params: { id } });
+          else if (document.kind === 'quote') router.push({ pathname: '/quotes/[id]', params: { id } });
           else if (document.kind === 'delivery') router.push({ pathname: '/pos/[id]/delivery', params: { id, signature: 'asesor' } });
           else router.push({ pathname: '/pos/[id]', params: { id } });
         },

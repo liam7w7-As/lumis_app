@@ -32,7 +32,10 @@ function mediaHarness() {
     delete() { deleted.push(this.uri); files.delete(this.uri); }
     write(value: string, options: any) { assert.equal(options.encoding, 'base64'); files.set(this.uri, Uint8Array.from(Buffer.from(value, 'base64'))); }
     async base64() { return Buffer.from(files.get(this.uri)!).toString('base64'); }
+    get md5() { return createHash('md5').update(files.get(this.uri)!).digest('hex'); }
+    async copy(destination: File) { files.set(destination.uri, new Uint8Array(files.get(this.uri)!)); }
     open(mode: string) {
+      if (this.uri.startsWith('content://')) throw Error('Bad file descriptor');
       let position = 0;
       return { readBytes: (size: number) => { assert.equal(mode, 'r'); const bytes = files.get(this.uri)!.subarray(position, position + size); position += bytes.length; return bytes; },
         writeBytes: (bytes: Uint8Array) => { assert.equal(mode, 'w'); const previous = files.get(this.uri)!; const next = new Uint8Array(previous.length + bytes.length); next.set(previous); next.set(bytes, previous.length); files.set(this.uri, next); }, close() {} };
@@ -70,7 +73,7 @@ function mediaHarness() {
 
 test('PDF seleccionado por content URI se copia en privado, se acota y conserva el original', async () => {
   const test = mediaHarness(); const pdf = await test.api.selectCatalogPdf();
-  assert.equal(test.pickerOptions[0].copyToCacheDirectory, false);
+  assert.equal(test.pickerOptions[0].copyToCacheDirectory, true);
   assert.match(pdf.uri, /^file:\/\/\/private\/document\/supplier-catalog-media\/[\da-f-]+\.pdf$/);
   assert.deepEqual(test.files.get(pdf.uri), test.files.get(test.source));
   assert.equal(pdf.name, 'Proveedor.pdf'); assert.equal(pdf.fingerprint.length, 64);
@@ -81,7 +84,7 @@ test('PDF corrupto, tamaño excedido y cancelación no dejan copias parciales', 
   const corrupt = mediaHarness(); corrupt.files.set(corrupt.source, Uint8Array.from(Buffer.from('not a pdf')));
   await assert.rejects(corrupt.api.selectCatalogPdf(), /PDF válido/);
   assert.equal([...corrupt.files.keys()].filter(uri => uri.includes('supplier-catalog-media')).length, 0);
-  const large = mediaHarness(); large.asset({ size: 20_000_001 }); await assert.rejects(large.api.selectCatalogPdf(), /20 MB/);
+  const large = mediaHarness(); large.asset({ size: 100_000_001 }); await assert.rejects(large.api.selectCatalogPdf(), /100 MB/);
   const aborted = mediaHarness(), controller = new AbortController(); controller.abort();
   await assert.rejects(aborted.api.selectCatalogPdf(controller.signal), { name: 'AbortError' });
   assert.equal(aborted.pickerOptions.length, 0);

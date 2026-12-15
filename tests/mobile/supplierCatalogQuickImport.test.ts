@@ -10,6 +10,7 @@ import * as quick from '../../apps/mobile/src/supplierCatalog/import/quickImport
 import { supplierCatalogScope } from '../../apps/mobile/src/supplierCatalog/model';
 import { CatalogUpdateCancelledError } from '../../apps/mobile/src/supplierCatalog/updates/coordinator';
 import { catalogSearchKey } from '../../apps/mobile/src/supplierCatalog/ui/catalogFormModel';
+import { compareAssistantCatalogs } from '../../apps/mobile/src/lib/assistantBusiness';
 
 const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -115,6 +116,7 @@ function screen(mode: 'file' | 'scan' = 'scan', store = memory(), assistantAcces
     '../../context/AuthContext': { useAuth: () => auth }, '../../context/BusinessContext': { useBusiness: () => ({ business: { moneda: 'Bs.' } }) },
     '../../theme/ThemeContext': { useTheme: () => ({ colors: {} }) }, '../../components/FormModal': { FormModal: 'FormModal' },
     '../../components/PrimaryButton': { PrimaryButton: 'PrimaryButton' }, '../../lib/backend': { API_URL: 'https://api.example.test' },
+    '../../lib/assistantBusiness': { compareAssistantCatalogs },
     '../ids': { createSupplierCatalogId: id }, '../model': { supplierCatalogScope }, '../store': { openSupplierCatalogStore: async () => store },
     '../SupplierCatalogProvider': { useSupplierCatalog: () => provider }, '../import/SupplierCatalogImport': { SupplierCatalogImport: 'Importer' },
     '../scan/SupplierCatalogAiImport': { SupplierCatalogAiImport: 'AiImporter' }, '../updates/coordinator': { CatalogUpdateCancelledError },

@@ -372,7 +372,7 @@ test('el escaneo de Recepción integrada comparte cupos, reservas y sesiones con
     const tasks = '/api/assistant/tasks';
     await call(tasks + '/products?search=foco', admin.token, 'GET', undefined, 403);
     await db.execute('UPDATE users SET assistant_beta=1 WHERE id IN (?,?,?)', [admin.id, other.id, seller.id]);
-    assert.deepEqual(await call('/api/assistant/access?capabilities=1', admin.token), { enabled: true, businessTools: true });
+    assert.deepEqual(await call('/api/assistant/access?capabilities=1', admin.token), { enabled: true, businessTools: true, historySync: true, documentTools: true, productSheets: true, workflows: true });
     const intent = await call('/api/assistant/chat', admin.token, 'POST', {
       turns: [{ role: 'user', text: 'Muéstrame los focos' }], attachment: null, businessTools: true,
     });
@@ -444,6 +444,197 @@ test('el escaneo de Recepción integrada comparte cupos, reservas y sesiones con
     assert.ok(audit.every(row => row.user_id === admin.id));
     await db.execute('UPDATE users SET assistant_beta=0 WHERE id=?', [admin.id]);
     await confirm(route, 'add_payment', paymentId, { monto: 25 }, 403);
+  });
+
+  await t.test('los documentos del asistente se crean y editan de forma atómica con licencia, versión y confirmación', async () => {
+    await db.execute('UPDATE users SET assistant_beta=1 WHERE id IN (?,?,?)', [admin.id, other.id, seller.id]);
+    await db.execute("UPDATE business_licenses SET plan='pro',status='active',expires_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL 2 DAY) WHERE business_id=?", [businessA]);
+    const doc = async (route: string, options: { method?: string; body?: unknown; task?: string; operation?: string; version?: string; status?: number; token?: string } = {}) => {
+      const response = await fetch(base + route, { method: options.method ?? 'GET',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (options.token ?? admin.token),
+          ...(options.task ? { 'X-Lumis-Assistant-Task': options.task } : {}),
+          ...(options.operation ? { 'X-Lumis-Operation-Id': options.operation } : {}), ...(options.version ? { 'X-Lumis-Base-Version': options.version } : {}) },
+        ...(options.body ? { body: JSON.stringify(options.body) } : {}),
+      });
+      const data = await response.json();
+      assert.equal(response.status, options.status ?? 200, route + ': ' + JSON.stringify(data));
+      return { data, version: response.headers.get('X-Lumis-Document-Version')!, replayed: response.headers.get('X-Lumis-Operation-Replayed') };
+    };
+    const [client] = await db.execute<ResultSetHeader>('INSERT INTO clients(business_id,user_id,name,phone) VALUES (?,?,?,?)', [businessA, admin.id, 'David catálogo', '70000000']);
+    const insertProduct = async (businessId: number, userId: number) => (await db.execute<ResultSetHeader>(
+      "INSERT INTO products(business_id,user_id,name,price,stock,unit,marca,procedencia) VALUES (?,?,?,10,0,'Unidad','Original','China')", [businessId, userId, 'Producto fase 2']))[0].insertId;
+    const productId = await insertProduct(businessA, admin.id), foreignProduct = await insertProduct(businessB, other.id);
+    const customers = await call('/api/assistant/tasks/clients?id=' + client.insertId, admin.token);
+    assert.equal(customers.clients[0].name, 'David catálogo');
+    assert.equal((await call('/api/assistant/tasks/clients?id=' + client.insertId, other.token)).clients.length, 0);
+    const details = { name: 'Universidad', phone: '71111111', email: null, address: 'La Paz', nit: '1234' };
+    const quoteBody = { clientId: client.insertId, clientDetails: details, notes: 'Original', showNotes: true,
+      items: [{ productId, description: 'Foco especial', quantity: 2, unit: 'Unidad', unitPrice: 18 }] };
+    const createId = randomUUID();
+    const created = await doc('/api/quotes', { method: 'POST', body: quoteBody, task: 'draft_quote', operation: createId, status: 201 });
+    const quoteId = created.data.quote.id;
+    const replay = await doc('/api/quotes', { method: 'POST', body: quoteBody, task: 'draft_quote', operation: createId, status: 201 });
+    assert.equal(replay.data.quote.id, quoteId);
+    assert.equal(replay.replayed, '1');
+    let quote = (await doc('/api/quotes/' + quoteId)).data.quote;
+    assert.equal(quote.clientName, 'Universidad');
+    assert.equal(quote.total, 36);
+    assert.equal((await call('/api/assistant/tasks/quotes?search=Universidad', admin.token)).quotes[0].id, quoteId);
+    await doc('/api/quotes/' + quoteId, { token: other.token, status: 404 });
+    const editRoute = '/api/quotes/' + quoteId + '/assistant-edit';
+    const firstVersion = (await doc('/api/quotes/' + quoteId)).version;
+    const changes = { patch: { clientDetails: { ...details, name: 'UMSA' }, notes: 'Cambió' }, changes: [
+      { action: 'update', id: quote.items[0].id, fields: { description: 'Foco nuevo', quantity: 3, unitPrice: 20, marca: 'Otra', procedencia: 'Bolivia' } },
+      { action: 'add', item: { description: 'Instalación', quantity: 1, unit: 'Servicio', unitPrice: 5 } },
+    ] };
+    // Failure of the second line rolls back the first line AND the header.
+    await doc(editRoute, { method: 'POST', task: 'edit_quote', version: firstVersion, operation: randomUUID(), status: 404,
+      body: { ...changes, changes: [changes.changes[0], { action: 'remove', id: 9999999 }] } });
+    quote = (await doc('/api/quotes/' + quoteId)).data.quote;
+    assert.equal(quote.total, 36);
+    assert.equal(quote.notes, 'Original');
+    await doc(editRoute, { method: 'POST', task: 'edit_quote', operation: randomUUID(), body: changes, status: 400 });
+    const editId = randomUUID();
+    await doc(editRoute, { method: 'POST', task: 'edit_quote', operation: editId, body: changes, version: firstVersion });
+    assert.equal((await doc(editRoute, { method: 'POST', task: 'edit_quote', operation: editId, body: changes, version: firstVersion })).replayed, '1');
+    await doc(editRoute, { method: 'POST', task: 'edit_quote', operation: randomUUID(), body: changes, version: firstVersion, status: 409 });
+    const edited = await doc('/api/quotes/' + quoteId);
+    assert.equal(edited.data.quote.total, 65);
+    assert.equal(edited.data.quote.items.length, 2);
+    assert.equal(edited.data.quote.clientName, 'UMSA');
+    const [unchanged] = await db.query<RowDataPacket[]>('SELECT name,phone FROM clients WHERE id=?', [client.insertId]);
+    assert.equal(unchanged[0].name, 'David catálogo');
+    assert.equal(unchanged[0].phone, '70000000');
+    const [catalog] = await db.query<RowDataPacket[]>('SELECT price,marca FROM products WHERE id=?', [productId]);
+    assert.equal(Number(catalog[0].price), 10);
+    assert.equal(catalog[0].marca, 'Original');
+    const convertId = randomUUID();
+    const converted = await doc('/api/sales/from-quote', { method: 'POST', task: 'convert_quote', operation: convertId,
+      version: edited.version, body: { quoteId, metodoPago: 'qr' }, status: 201 });
+    const convertedSale = (await doc('/api/sales/' + converted.data.sale.id)).data.sale;
+    assert.equal(convertedSale.total, 65);
+    assert.equal(convertedSale.metodoPago, 'qr');
+    assert.equal(convertedSale.estadoPago, 'pagado');
+    assert.equal(convertedSale.clientDetails.name, 'UMSA');
+    await doc(editRoute, { method: 'POST', task: 'edit_quote', operation: randomUUID(), version: (await doc('/api/quotes/' + quoteId)).version,
+      body: { patch: { notes: 'No permitir' }, changes: [] }, status: 409 });
+    const saleBody = { clientId: client.insertId, metodoPago: 'por_pagar', pagoInicial: 5,
+      items: [{ productId, description: 'Foco', quantity: 2, unit: 'Unidad', unitPrice: 10 }] };
+    const saleOp = randomUUID();
+    const createdSale = await doc('/api/sales', { method: 'POST', task: 'draft_sale', operation: saleOp, body: saleBody, status: 201 });
+    const saleId = createdSale.data.sale.id;
+    await doc('/api/sales', { method: 'POST', task: 'draft_sale', operation: saleOp, body: saleBody, status: 201 });
+    let sale = await doc('/api/sales/' + saleId);
+    assert.equal(sale.data.sale.payments.length, 1);
+    assert.equal(sale.data.sale.totalPagado, 5);
+    const saleRoute = '/api/sales/' + saleId + '/assistant-edit';
+    await doc(saleRoute, { method: 'POST', task: 'edit_sale', operation: randomUUID(), version: sale.version,
+      body: { patch: {}, changes: [{ action: 'update', id: sale.data.sale.items[0].id, fields: { unitPrice: 1 } }] }, status: 409 });
+    assert.equal((await doc('/api/sales/' + saleId)).data.sale.total, 20);
+    await doc(saleRoute, { method: 'POST', task: 'edit_sale', operation: randomUUID(), version: sale.version,
+      body: { patch: {}, changes: [{ action: 'add', item: { productId: foreignProduct, description: 'Ajeno', quantity: 1, unit: 'Unidad', unitPrice: 2 } }] }, status: 404 });
+    await doc(saleRoute, { method: 'POST', task: 'edit_sale', operation: randomUUID(), version: sale.version,
+      body: { patch: { clientDetails: details }, changes: [{ action: 'update', id: sale.data.sale.items[0].id, fields: { unitPrice: 12 } }] } });
+    sale = await doc('/api/sales/' + saleId);
+    assert.equal(sale.data.sale.total, 24);
+    assert.equal(sale.data.sale.totalPagado, 5);
+    assert.equal(sale.data.sale.estadoPago, 'por_cobrar');
+    await db.execute("UPDATE business_licenses SET plan='free' WHERE business_id=?", [businessA]);
+    const denied = await doc(saleRoute, { method: 'POST', task: 'edit_sale', operation: randomUUID(), version: sale.version,
+      body: { patch: { notes: 'Sin plan' }, changes: [] }, status: 403 });
+    assert.equal(denied.data.code, 'PLAN_FEATURE_REQUIRED');
+    await db.execute("UPDATE business_licenses SET plan='pro' WHERE business_id=?", [businessA]);
+    await db.execute('UPDATE users SET assistant_beta=0 WHERE id=?', [admin.id]);
+    await doc('/api/sales', { method: 'POST', task: 'draft_sale', operation: saleOp, body: saleBody, status: 403 });
+    const [audit] = await db.query<RowDataPacket[]>('SELECT task FROM assistant_business_audit WHERE operation_id IN (?,?,?,?)', [createId, editId, convertId, saleOp]);
+    assert.deepEqual(audit.map(row => row.task).sort(), ['convert_quote', 'draft_quote', 'draft_sale', 'edit_quote']);
+  });
+
+  await t.test('la ficha comercial solo lee datos de la empresa y respeta el acceso y los precios de Recepción', async () => {
+    await db.execute('UPDATE users SET assistant_beta=1 WHERE id IN (?,?,?)', [admin.id, seller.id, other.id]);
+    await reset();
+    const [article] = await db.execute<ResultSetHeader>(
+      "INSERT INTO products(business_id,user_id,name,description,price,stock,unit,marca,procedencia,codigo_interno) VALUES (?,?,?,'Descripción real',49,123,'Caja','Marca real','Bolivia','FICHA-1')",
+      [businessA, admin.id, 'Producto ficha comercial']);
+    const categoryId = randomUUID(), productId = randomUUID(), photoVersion = randomUUID();
+    await db.execute('INSERT INTO recepcion_categories(business_id,id,name) VALUES (?,?,?)', [businessA, categoryId, 'Categoría ficha']);
+    const photo = Buffer.from([255, 216, 255, 224, 255, 217]);
+    await db.execute(`INSERT INTO recepcion_products(business_id,id,category_id,name,subtitle,description,finishes,sizes,tones,sale_price,photo,photo_version,additional_photos,unit,measurements)
+      VALUES (?,?,?,?,'Subtítulo real','Descripción técnica real',?,?,?,95,?,?,?,'Caja',?)`,
+    [businessA, productId, categoryId, 'Producto ficha comercial', JSON.stringify([{ name: 'Blanco', color: '#ffffff' }]),
+      JSON.stringify([{ diameterCm: 20, powerW: 12, measureMm: null }]), JSON.stringify(['Cálido']), photo, photoVersion,
+      JSON.stringify([photo.toString('base64')]), JSON.stringify([{ name: 'Peso', value: 1.25, unit: 'kg' }])]);
+    const usageBefore = await usage();
+    const source = '/api/assistant/tasks/product-sheet?source=';
+    const articlePath = source + 'products&id=' + article.insertId, receptionPath = source + 'reception&id=' + productId;
+    const commercial = await call(articlePath, admin.token);
+    assert.equal(commercial.product.price, 49);
+    assert.equal(commercial.product.attributes.find((field: { label: string }) => field.label === 'Marca').value, 'Marca real');
+    assert.equal(commercial.product.stock, undefined);
+    assert.match(commercial.version, /^[a-f0-9]{64}$/);
+    await call(articlePath, other.token, 'GET', undefined, 404);
+    const detailed = await call(receptionPath, admin.token);
+    assert.equal(detailed.product.price, 95);
+    assert.equal(detailed.product.photoCount, 2);
+    assert.equal(detailed.product.photoVersion, photoVersion);
+    assert.equal(detailed.product.attributes.find((field: { label: string }) => field.label === 'Peso').value, '1,25 kg');
+    assert.doesNotMatch(JSON.stringify(detailed), /unitCost|unit_cost|stock|supplier|PPP/);
+    await call(receptionPath, other.token, 'GET', undefined, 404);
+    const matches = await call('/api/assistant/tasks/sheet-products?search=Producto%20ficha%20comercial', admin.token);
+    assert.deepEqual(matches.candidates.map((row: { source: string }) => row.source).sort(), ['products', 'reception']);
+    await call(prefix + '/access/' + seller.id, admin.token, 'PUT', { access: 'none' });
+    assert.equal((await call(receptionPath, seller.token, 'GET', undefined, 403)).code, 'RECEPTION_ACCESS_DENIED');
+    const limited = await call('/api/assistant/tasks/sheet-products?search=Producto%20ficha%20comercial', seller.token);
+    assert.ok(limited.candidates.every((row: { source: string }) => row.source === 'products'));
+    await call(prefix + '/access/' + seller.id, admin.token, 'PUT', { access: 'view' });
+    const viewer = await call(receptionPath, seller.token);
+    assert.equal(viewer.product.price, null);
+    assert.notEqual(viewer.version, detailed.version);
+    assert.equal((await call(prefix + '/catalog/products/' + productId + '/photo?index=1', seller.token)).base64, photo.toString('base64'));
+    await db.execute('UPDATE products SET price=50 WHERE id=?', [article.insertId]);
+    assert.notEqual((await call(articlePath, admin.token)).version, commercial.version);
+    await db.execute("UPDATE business_licenses SET plan='pro',expires_at=DATE_SUB(UTC_TIMESTAMP(),INTERVAL 1 DAY) WHERE business_id=?", [businessA]);
+    assert.equal((await call(articlePath, admin.token)).product.price, 50, 'El modo consulta conserva exportación.');
+    assert.equal(await usage(), usageBefore, 'Preparar fichas no consume escaneos.');
+    await db.execute('UPDATE users SET assistant_beta=0 WHERE id=?', [admin.id]);
+    await call(articlePath, admin.token, 'GET', undefined, 403);
+  });
+
+  await t.test('el historial privado conserva revisiones, separa usuarios y rechaza acciones ejecutables', async () => {
+    const route = '/api/assistant/history';
+    await db.execute('UPDATE users SET assistant_beta=0 WHERE id=?', [admin.id]);
+    await call(route, admin.token, 'GET', undefined, 403);
+    await db.execute('UPDATE users SET assistant_beta=1 WHERE id IN (?,?,?)', [admin.id, other.id, seller.id]);
+    const conversation = { id: randomUUID(), changeId: randomUUID(), title: 'Cotización UMSA',
+      turns: [{ role: 'user', text: 'Cotiza tres focos para UMSA.' }],
+      memory: { lastTask: { kind: 'draft_quote', client: 'UMSA' }, taskStatus: 'review' } };
+    const body = { baseRevision: 0, conversation };
+    const saved = await call(route, admin.token, 'PUT', body);
+    assert.equal(saved.state, 'saved');
+    assert.equal(saved.thread.revision, 1);
+    assert.equal((await call(route, admin.token)).threads[0].title, conversation.title);
+    assert.equal((await call(route, other.token)).threads.length, 0);
+    assert.equal((await call(route, seller.token)).threads.length, 0, 'Ni otro usuario de la empresa puede leer el chat.');
+    assert.equal((await call(route, admin.token, 'PUT', body)).thread.revision, 1, 'Un reintento no crea otra revisión.');
+    const branchA = { ...conversation, changeId: randomUUID(), turns: [...conversation.turns, { role: 'user', text: 'Que sean cuatro.' }] };
+    const branchB = { ...conversation, changeId: randomUUID(), turns: [...conversation.turns, { role: 'user', text: 'Que sean cinco.' }] };
+    const race = await Promise.all([
+      call(route, admin.token, 'PUT', { baseRevision: 1, conversation: branchA }),
+      call(route, admin.token, 'PUT', { baseRevision: 1, conversation: branchB }),
+    ]);
+    assert.deepEqual(race.map(result => result.state).sort(), ['conflict', 'saved']);
+    assert.ok(race.every(result => result.thread.revision === 2));
+    assert.equal((await call(route, admin.token)).threads.length, 1);
+    const bad = [{ ...conversation, pendingBusiness: { write: {} } }, { ...conversation, photoBase64: 'imagen' },
+      { ...conversation, memory: { summary: 'x'.repeat(1801) } }, { ...conversation, turns: Array(41).fill(conversation.turns[0]) }];
+    for (const value of bad) await call(route, admin.token, 'PUT', { baseRevision: 2, conversation: value }, 400);
+    // Reusing another account's conversation ID creates an isolated chat, never an overwrite.
+    await call(route, other.token, 'PUT', body);
+    assert.equal((await call(route, other.token)).threads[0].revision, 1);
+    assert.equal((await call(route, admin.token)).threads[0].revision, 2);
+    await db.execute('UPDATE users SET assistant_beta=0 WHERE id=?', [admin.id]);
+    await call(route, admin.token, 'GET', undefined, 403);
+    await call(route, admin.token, 'PUT', body, 403);
   });
 
 });

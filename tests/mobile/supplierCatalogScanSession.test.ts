@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { createCatalogScanSession, type CatalogScanSessionState } from '../../apps/mobile/src/supplierCatalog/scan/session';
-import { emptyCatalogScanDraft, type CatalogScanPage } from '../../apps/mobile/src/supplierCatalog/scan/types';
+import { CATALOG_SCAN_MAX_PAGES, emptyCatalogScanDraft, type CatalogScanPage } from '../../apps/mobile/src/supplierCatalog/scan/types';
 import type { SupplierCatalogScanResult, SupplierCatalogScannedItem } from '../../apps/api/src/contracts/supplierCatalogScan';
 import type { ModuleTransport } from '../../apps/mobile/src/receptionModule/client';
 
@@ -88,6 +88,39 @@ test('la preparación de un PDF se reanuda desde su siguiente hoja sin duplicar 
   assert.deepEqual(restored.snapshot().draft.pages.map(value => value.id), ['p1', 'p2', 'p3']);
 });
 
+test('un PDF grande se prepara en bloques, omite vacíos sin IA y conserva su cursor al reiniciar', async () => {
+  const disk = fixture(), calls: string[] = [];
+  const engine = disk.make({ read: async value => { calls.push(value.id); return scan(value.id); } });
+  await engine.prepare({ document: { id: 'large', uri: 'file:///large.pdf', name: 'Grande.pdf' }, total: null, nextPage: 1 });
+  await engine.pdfTotal(12294);
+  for (let number = 1; number <= 10; number++) await engine.prepared(page('useful-' + number, number));
+  assert.equal(engine.snapshot().draft.preparation?.paused, true);
+  assert.equal(calls.length, 0);
+  await engine.readPages();
+  assert.equal(calls.length, 10);
+  await engine.resumePdf();
+  assert.equal(engine.snapshot().draft.preparation?.nextPage, 11);
+  await engine.skipped(11, 110);
+  assert.equal(engine.snapshot().draft.skippedPages, 100);
+  assert.equal(calls.length, 10, 'Las páginas sin contenido nunca se mandan al lector de IA.');
+  await engine.pausePdf();
+  engine.stop();
+  const restored = disk.make(); await restored.initialize();
+  assert.equal(restored.snapshot().draft.preparation?.nextPage, 111);
+  assert.equal(restored.snapshot().draft.preparation?.paused, true);
+  assert.equal(restored.snapshot().draft.rows.length, 10);
+  await assert.rejects(restored.skipped(110, 115), /preparación/);
+  await assert.rejects(restored.skipped(111, 211), /preparación/);
+  await restored.resumePdf();
+  await restored.prepared(page('last', 111));
+  assert.equal(restored.snapshot().draft.preparation?.nextPage, 112);
+  await restored.pausePdf();
+  await restored.readPages();
+  await restored.finishPdf();
+  assert.equal(restored.snapshot().draft.preparation, null);
+  assert.equal(restored.snapshot().draft.rows.length, 11);
+});
+
 test('un ACK perdido conserva el ID de la página al reabrir y recuperar el resultado confirmado', async () => {
   const disk = fixture(), receipts = new Map<string, Scan>(), calls: string[] = [];
   const read = async (value: CatalogScanPage) => {
@@ -150,14 +183,14 @@ test('reintentar únicamente la página fallida conserva el orden original y las
   assert.equal(engine.snapshot().draft.rows[1].id, secondId); assert.equal(engine.snapshot().draft.rows.length, 2);
 });
 
-test('el límite de cincuenta páginas también se respeta al restaurar y en adiciones concurrentes', async () => {
-  const store = memoryStore(); store.values.set(key, JSON.stringify({ ...emptyCatalogScanDraft(), pages: Array.from({ length: 50 }, (_, index) => page(`p${index}`, index + 1)) }));
-  const restored = fixture(store).make(); await assert.rejects(restored.addPages([page('extra')]), /50/);
-  assert.equal(restored.snapshot().draft.pages.length, 50); assert.equal(store.saved().pages.length, 50);
-  const disk = fixture(), engine = disk.make(); await engine.addPages(Array.from({ length: 49 }, (_, index) => page(`p${index}`, index + 1)));
+test('el límite de páginas con contenido se respeta al restaurar y en adiciones concurrentes', async () => {
+  const store = memoryStore(); store.values.set(key, JSON.stringify({ ...emptyCatalogScanDraft(), pages: Array.from({ length: CATALOG_SCAN_MAX_PAGES }, (_, index) => page(`p${index}`, index + 1)) }));
+  const restored = fixture(store).make(); await assert.rejects(restored.addPages([page('extra')]), /500/);
+  assert.equal(restored.snapshot().draft.pages.length, CATALOG_SCAN_MAX_PAGES); assert.equal(store.saved().pages.length, CATALOG_SCAN_MAX_PAGES);
+  const disk = fixture(), engine = disk.make(); await engine.addPages(Array.from({ length: CATALOG_SCAN_MAX_PAGES - 1 }, (_, index) => page(`p${index}`, index + 1)));
   const results = await Promise.allSettled([engine.addPages([page('next')]), engine.addPages([page('over-limit')])]);
-  assert.equal(results.filter(result => result.status === 'fulfilled').length, 1); assert.equal(engine.snapshot().draft.pages.length, 50);
-  assert.equal(disk.store.saved().pages.length, 50);
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 1); assert.equal(engine.snapshot().draft.pages.length, CATALOG_SCAN_MAX_PAGES);
+  assert.equal(disk.store.saved().pages.length, CATALOG_SCAN_MAX_PAGES);
 });
 
 test('el límite de dos mil artículos conserva toda la revisión anterior y marca la hoja excedente', async () => {

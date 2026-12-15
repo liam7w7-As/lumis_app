@@ -15,10 +15,12 @@ import { config } from '../config';
 import { pool } from '../db/pool';
 import { badRequest, conflict, notFound } from '../middlewares/errorHandler';
 import { AuthRequest, requireAuth, scopeToBusiness } from '../middlewares/requireAuth';
+import { registerAssistantDocumentEdit } from './assistantDocumentEdit';
 
 export const salesRouter = Router();
 salesRouter.use(requireAuth, scopeToBusiness('sales'));
 registerItemActions(salesRouter, 'sale');
+registerAssistantDocumentEdit(salesRouter, 'sale');
 
 export type SaleEstadoPago = 'por_cobrar' | 'pagado';
 export type SaleMetodoPago = 'efectivo' | 'qr' | 'transferencia' | 'por_pagar';
@@ -110,6 +112,7 @@ const itemInputSchema = z.object({
 });
 
 const createSaleSchema = z.object({
+  clientDetails: documentClientSchema.optional(),
   createdAt: documentDateSchema.optional(),
   clientId: z.number().int().positive().nullable().optional(),
   branchId: z.number().int().positive().nullable().optional(),
@@ -828,6 +831,7 @@ salesRouter.post('/', requireAuth, async (req: AuthRequest, res, next) => {
   try {
     const {
       clientId = null,
+      clientDetails,
       branchId = null,
       agentId = null,
       metodoPago = 'efectivo',
@@ -843,12 +847,18 @@ salesRouter.post('/', requireAuth, async (req: AuthRequest, res, next) => {
     } = createSaleSchema.parse(req.body);
 
     await conn.beginTransaction();
+    const assistantId = await assistantWriteId(req, conn, 'draft_sale');
+    if (assistantId && items.some(item => round2(item.quantity) !== item.quantity || round2(item.unitPrice) !== item.unitPrice || item.quantity > 99999999.99 || item.unitPrice > 9999999999.99))
+      throw badRequest('Los artículos del asistente deben tener cantidades y precios válidos con hasta dos decimales.');
+    if (assistantId && (!req.body.metodoPago || pagoInicial !== undefined && round2(pagoInicial) !== pagoInicial))
+      throw badRequest('Indica el método de pago y un abono inicial válido.');
     await consumeUsage(conn,req.businessId!,req.userId!,'sales');
     await requireClient(conn, clientId);
     await requireBranch(conn, branchId);
     const sellerName = await requireAgent(conn, req.businessId, agentId);
 
-    const total = round2(items.reduce((sum, it) => sum + it.quantity * it.unitPrice, 0));
+    const total = round2(items.reduce((sum, it) => sum + round2(it.quantity * it.unitPrice), 0));
+    if (total > 9999999999.99 || items.some(item => round2(item.quantity * item.unitPrice) > 9999999999.99)) throw badRequest('El total supera el máximo permitido.');
     let estadoPago: SaleEstadoPago = metodoPago === 'por_pagar' ? 'por_cobrar' : 'pagado';
     const initialPayment = metodoPago === 'por_pagar' ? round2(pagoInicial ?? 0) : total;
     if (initialPayment > total + .005) throw badRequest('El pago inicial no puede superar el total de la venta');
@@ -856,8 +866,8 @@ salesRouter.post('/', requireAuth, async (req: AuthRequest, res, next) => {
     const [ins] = await conn.query<ResultSetHeader>(
       `INSERT INTO sales (business_id, user_id, client_id, branch_id, agent_id, seller_name, total, estado_pago,
          metodo_pago, nota_pago, transferencia_numero, paid_at, created_at,
-         notes, show_notes, include_signature, include_sello, initial_payment)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         notes, show_notes, include_signature, include_sello, initial_payment,client_details)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         req.businessId, req.userId,
         clientId,
@@ -876,6 +886,7 @@ salesRouter.post('/', requireAuth, async (req: AuthRequest, res, next) => {
         includeSignature ? 1 : 0,
         includeSello ? 1 : 0,
         initialPayment,
+        clientDetails === undefined ? null : JSON.stringify(clientDetails),
       ],
     );
     for (const it of items) {
@@ -891,6 +902,8 @@ salesRouter.post('/', requireAuth, async (req: AuthRequest, res, next) => {
       estadoPago = (await recalcPaid(conn, ins.insertId, total)).estadoPago;
     }
 
+    if (assistantId) await auditAssistantWrite(conn, { businessId: req.businessId!, userId: req.userId! }, assistantId,
+      'draft_sale', { saleId: ins.insertId, clientId, total, method: metodoPago, initialPayment });
     await conn.commit();
     res.status(201).json({ sale: { id: ins.insertId, total, estadoPago, metodoPago } });
   } catch (err) {
@@ -1037,11 +1050,15 @@ salesRouter.delete('/:id/items/:itemId', requireAuth, async (req: AuthRequest, r
 salesRouter.post('/from-quote', requireAuth, async (req: AuthRequest, res, next) => {
   const conn = await pool.getConnection();
   try {
-    const { quoteId } = z
-      .object({ quoteId: z.number().int().positive() })
+    const { quoteId, metodoPago, pagoInicial } = z
+      .object({ quoteId: z.number().int().positive(), metodoPago: z.enum(['efectivo', 'qr', 'transferencia', 'por_pagar']).optional(),
+        pagoInicial: z.number().positive().max(9999999999.99).optional() })
       .parse(req.body);
 
     await conn.beginTransaction();
+    const assistantId = await assistantWriteId(req, conn, 'convert_quote');
+    if (assistantId && (!metodoPago || !/^[a-f0-9]{64}$/.test(req.get('X-Lumis-Base-Version') ?? '')))
+      throw badRequest('Consulta la cotización y elige el método de pago antes de confirmar.');
     await consumeUsage(conn,req.businessId!,req.userId!,'sales');
 
     const [qRows] = await conn.query<RowDataPacket[]>(
@@ -1072,11 +1089,16 @@ salesRouter.post('/from-quote', requireAuth, async (req: AuthRequest, res, next)
     if (items.some(item => !String(item.description ?? '').trim() || !String(item.unit ?? '').trim() || Number(item.quantity) <= 0)) {
       throw badRequest('Completa el nombre, la unidad y la cantidad de los artículos antes de convertir la cotización en venta');
     }
+    const initialPayment = metodoPago && metodoPago !== 'por_pagar' ? Number(quote.total) : round2(pagoInicial ?? 0);
+    if (initialPayment > Number(quote.total) + 0.005 || pagoInicial !== undefined && round2(pagoInicial) !== pagoInicial)
+      throw badRequest('El abono inicial debe ser válido y no superar el total.');
+    const state = metodoPago && metodoPago !== 'por_pagar' ? 'pagado' : 'por_cobrar';
     const [sale] = await conn.query<ResultSetHeader>(
       `INSERT INTO sales (business_id, user_id, client_id, branch_id, quote_id, total,
-          notes, include_sello, show_notes, include_signature, client_details, initial_payment) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, 0)`,
+          notes, include_sello, show_notes, include_signature, client_details, initial_payment,estado_pago,metodo_pago,paid_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?, ?, ?)`,
       [req.businessId, req.userId, quote.client_id, quote.branch_id, quoteId, quote.total, quote.notes ?? null,
-        quote.client_details != null || quote.client_name_override != null ? JSON.stringify({ ...readClientDetails(quote.client_details), ...(quote.client_name_override == null ? {} : { name: quote.client_name_override }) }) : null],
+        quote.client_details != null || quote.client_name_override != null ? JSON.stringify({ ...readClientDetails(quote.client_details), ...(quote.client_name_override == null ? {} : { name: quote.client_name_override }) }) : null,
+        initialPayment, state, metodoPago ?? 'efectivo', state === 'pagado' ? new Date() : null],
     );
     for (const it of items) {
       await conn.query(
@@ -1088,6 +1110,12 @@ salesRouter.post('/from-quote', requireAuth, async (req: AuthRequest, res, next)
       );
     }
     await conn.query("UPDATE quotes SET status = 'convertida' WHERE id = ?", [quoteId]);
+    if (metodoPago === 'por_pagar' && initialPayment > 0) {
+      await conn.execute('INSERT INTO sale_payments(sale_id,monto) VALUES (?,?)', [sale.insertId, initialPayment]);
+      await recalcPaid(conn, sale.insertId, Number(quote.total));
+    }
+    if (assistantId) await auditAssistantWrite(conn, { businessId: req.businessId!, userId: req.userId! }, assistantId,
+      'convert_quote', { quoteId, saleId: sale.insertId, total: Number(quote.total), method: metodoPago, initialPayment });
 
     await conn.commit();
     res.status(201).json({

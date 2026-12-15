@@ -5,13 +5,19 @@ import { DatabaseSync } from 'node:sqlite';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { assistantFirstName } from '../../apps/api/src/contracts/assistantChat';
+import * as historyContracts from '../../apps/api/src/contracts/assistantHistory';
 import type { AssistantBusinessTools } from '../../apps/mobile/src/components/AssistantConversation';
+import { sampleProductSheet } from './productSheetFixtures';
+import * as workflowTools from '../../apps/mobile/src/lib/assistantWorkflow';
 
 test('el asistente envía fotos y recupera el historial por cuenta con contexto corto', async t => {
   class TestApiError extends Error {
     constructor(readonly status: number, message: string, readonly code: string) { super(message); }
   }
   let businessTools: AssistantBusinessTools | undefined;
+  let appearance = 'mascot';
+  let historySync = false;
+  let chatOverride: any;
   let cursor = 0;
   let scope = 'company-1:user-1';
   let id = 0;
@@ -53,23 +59,31 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
       if (path.endsWith('/products')) return { data: options.body.preview
         ? { state: 'review', name: 'Plafón', price: 12, candidates: [] }
         : { state: 'saved', product: { id: 1, name: 'Plafón' } } };
+      if (chatOverride) return { data: chatOverride };
       if (options.body.businessTools) return { data: { text: 'Preparando la revisión.', action: 'none',
         task: { kind: 'change_prices', amount: 16 }, pricing: null, exportPdf: false } };
       return { data: { text: 'Veo la foto, Ana.', action: options.body.attachment === 'photo' ? 'product' : 'none', pricing: null, exportPdf: false } };
     } },
     '../supplierCatalog/ids': { createSupplierCatalogId: () => String(++id) }, './AppModal': { AppModal: 'AppModal' },
     './PrimaryButton': { PrimaryButton: 'PrimaryButton' },
+    './AssistantMascot': { AssistantMascot: 'AssistantMascot' },
+    './AssistantPdfPreview': { AssistantPdfPreview: 'AssistantPdfPreview' },
+    '../lib/assistantWorkflow': workflowTools,
   };
   const load = (path: string, imports: Record<string, unknown>): any => {
     const { outputText } = ts.transpileModule(readFileSync(new URL(path, import.meta.url), 'utf8'),
       { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } });
     const exports = {};
-    runInNewContext(outputText, { exports, AbortController, require: (name: string) => { assert.ok(name in imports, name); return imports[name]; } });
+    runInNewContext(outputText, { exports, AbortController, Error,
+      setTimeout: () => 0, setInterval: () => 0, clearTimeout() {}, clearInterval() {},
+      require: (name: string) => { assert.ok(name in imports, name); return imports[name]; } });
     return exports;
   };
   const sqlite = new DatabaseSync(':memory:');
   t.after(() => sqlite.close());
   modules['../lib/assistantHistory'] = load('../../apps/mobile/src/lib/assistantHistory.ts', {
+    '../../../api/src/contracts/assistantHistory': historyContracts,
+    '../supplierCatalog/ids': modules['../supplierCatalog/ids'],
     'expo-sqlite': { openDatabaseAsync: async () => ({
       execAsync: async (sql: string) => sqlite.exec(sql),
       runAsync: async (sql: string, ...args: string[]) => sqlite.prepare(sql).run(...args),
@@ -79,7 +93,11 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
   const exports = load('../../apps/mobile/src/components/AssistantConversation.tsx', modules);
   const render = () => {
     cursor = 0;
-    const tree = exports.AssistantConversation({ visible: true, token: 'local', historyScope: scope, accountName: 'Ana Pérez', businessTools, onThreadChange() {} });
+    const tree = exports.AssistantConversation({ visible: true, token: 'local', historyScope: scope, accountName: 'Ana Pérez', businessTools, onThreadChange() {},
+      appearance, historySync, onAppearanceChange: async (mode: string) => {
+        await (modules['../lib/assistantHistory'] as any).saveAssistantAppearance(scope, mode);
+        appearance = mode;
+      } });
     effects.splice(0).forEach(effect => effect());
     return tree;
   };
@@ -158,6 +176,7 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
     confirm: async (_task, operationId) => {
       sent.push(operationId);
       if (sent.length === 1) throw new TestApiError(0, 'Se cortó la conexión.', 'NETWORK_ERROR');
+      if (sent.length === 2) throw new TestApiError(403, 'Renueva la licencia para verificar el envío.', 'LICENSE_EXPIRED');
       return { message: 'Precio actualizado.' };
     },
     open() {}, share: async () => {}, money: value => String(value),
@@ -172,6 +191,236 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
   await remount();
   nodes(render()).find(node => node.props.title === 'Retomar confirmación').props.onPress();
   await settle();
-  assert.deepEqual(sent, [sent[0], sent[0]]);
+  assert.ok(nodes(render()).find(node => node.props.title === 'Retomar confirmación'), 'Un bloqueo de acceso no descarta un resultado que seguía incierto.');
+  await remount();
+  nodes(render()).find(node => node.props.title === 'Retomar confirmación').props.onPress();
+  await settle();
+  assert.deepEqual(sent, [sent[0], sent[0], sent[0]]);
   assert.match(JSON.stringify(render()), /Precio actualizado/);
+  find('Historial de chats').props.onPress();
+  find('Usar icono clásico').props.onPress();
+  await settle();
+  assert.equal(appearance, 'icon');
+  assert.equal(find('Usar icono clásico').props.accessibilityState.checked, true);
+  assert.equal((await (modules['../lib/assistantHistory'] as any).loadAssistantHistory(scope)).appearance, 'icon');
+  assert.match(JSON.stringify(render()), /sparkles-outline/);
+  historySync = true;
+  find('Historial de chats').props.onPress();
+  find('Mensaje al asistente').props.onChangeText('¿Qué estábamos preparando?');
+  find('Enviar mensaje').props.onPress();
+  await settle();
+  assert.equal(requests.at(-1).memory.lastTask.kind, 'change_prices');
+  assert.equal(requests.at(-1).memory.taskStatus, 'completed', 'Una tarea terminada se recuerda como completada.');
+  assert.equal(sent.length, 3, 'Recordar una tarea no ejecuta una confirmación por su cuenta.');
+  const prepared: any[] = [], documentsWritten: any[] = [];
+  businessTools = {
+    documentActions: true,
+    prepare: async task => {
+      prepared.push(task);
+      return { message: task.kind === 'draft_quote' ? 'Revisa la cotización para David.' : 'Revisa el precio.',
+        lines: ['Total Bs. 36'], write: task.kind === 'draft_quote'
+          ? { kind: 'draft_quote', clientId: 2, total: 36, items: [{ description: 'Foco', quantity: task.document!.items![0].quantity!, unit: 'Unidad', unitPrice: 12 }] }
+          : { kind: 'edit_quote', id: 21, version: 'a'.repeat(64), patch: {}, total: 45,
+            changes: [{ action: 'update', id: 100, fields: { unitPrice: 15 } }] } };
+    },
+    confirm: async (task, operationId) => {
+      documentsWritten.push({ task, operationId });
+      return { message: 'Cotización #21 guardada.', documents: [{ kind: 'quote', id: 21, label: 'Ver PDF', preview: true }] };
+    },
+    open() {}, share: async () => {}, money: value => String(value),
+  };
+  find('Historial de chats').props.onPress();
+  nodes(render()).find(node => node.props.title === 'Nuevo chat').props.onPress();
+  const response = (task: unknown) => ({ text: 'Preparo la revisión.', action: 'none', exportPdf: false, pricing: null, task });
+  chatOverride = response({ kind: 'draft_quote', client: 'David', document: { items: [{ action: 'add', query: 'Foco', quantity: 2 }] } });
+  find('Mensaje al asistente').props.onChangeText('Cotiza dos focos para David.');
+  find('Enviar mensaje').props.onPress();
+  await settle();
+  assert.equal(requests.at(-1).documentTools, true);
+  assert.equal(documentsWritten.length, 0);
+  chatOverride = response({ ...chatOverride.task, document: { items: [{ action: 'add', query: 'Foco', quantity: 3 }] } });
+  find('Mensaje al asistente').props.onChangeText('Mejor que sean tres.');
+  find('Enviar mensaje').props.onPress();
+  await settle();
+  assert.equal(requests.at(-1).memory.lastTask.document.items[0].quantity, 2);
+  assert.equal(prepared.at(-1).document.items[0].quantity, 3);
+  assert.equal(documentsWritten.length, 0);
+  nodes(render()).find(node => node.props.title === 'Confirmar').props.onPress();
+  await settle();
+  assert.equal(documentsWritten.length, 1);
+  assert.equal(documentsWritten[0].task.items[0].quantity, 3);
+  assert.ok(nodes(render()).find(node => node.props.title === 'Ver PDF'));
+  chatOverride = response({ kind: 'edit_quote', reference: 21, document: { items: [{ action: 'update', query: 'Foco', unitPrice: 15 }] } });
+  find('Mensaje al asistente').props.onChangeText('Cambia el precio de la cotización a quince por unidad.');
+  find('Enviar mensaje').props.onPress();
+  await settle();
+  assert.equal(requests.at(-1).memory.lastTask.reference, 21);
+  assert.equal(requests.at(-1).memory.taskStatus, 'completed');
+  assert.equal(documentsWritten.length, 1);
+  chatOverride = { text: 'Propuesta cancelada.', action: 'none', exportPdf: false, pricing: null, cancelTask: true };
+  find('Mensaje al asistente').props.onChangeText('Cancela ese cambio.');
+  find('Enviar mensaje').props.onPress();
+  await settle();
+  assert.equal(nodes(render()).find(node => node.props.title === 'Confirmar'), undefined);
+  assert.equal(documentsWritten.length, 1);
+  const saved = await (modules['../lib/assistantHistory'] as any).loadAssistantHistory(scope);
+  assert.equal(saved.threads.find((thread: any) => thread.id === saved.activeId).memory.taskStatus, 'cancelled');
+
+  // The photo used to register a product remains available to its commercial sheet,
+  // without sending image bytes to the model again or sharing before confirmation.
+  const sheets: any[] = [], sheetPreparations: any[] = [], shared: any[] = [];
+  const proposal = { ...sampleProductSheet, photo: 'attached' as const,
+    product: { ...sampleProductSheet.product, source: 'products' as const, id: '1', name: 'Plafón', photoCount: 0, photoVersion: null } };
+  const pdf = { uri: 'file:///cache/Ficha-Plafon.pdf', fileName: 'Ficha-Plafon.pdf', base64: 'JVBERi0=' };
+  businessTools = {
+    productSheets: true,
+    prepare: async (task, _selected, _page, _signal, sheetPhoto) => {
+      sheetPreparations.push({ task, sheetPhoto });
+      return { message: 'Revisa la ficha del plafón.', lines: ['Precio de venta: Bs. 120'], sheet: proposal };
+    },
+    createSheet: async (sheet, _signal, attachedPhoto) => {
+      sheets.push({ sheet, attachedPhoto });
+      return { message: 'Ficha comercial lista.', pdf };
+    },
+    confirm: async () => { throw Error('Una ficha comercial no modifica registros.'); },
+    open() {}, share: async value => { shared.push(value); }, money: value => String(value),
+  };
+  find('Historial de chats').props.onPress();
+  nodes(render()).find(node => node.props.title === 'Nuevo chat').props.onPress();
+  chatOverride = { text: 'Preparo el producto de la foto.', action: 'product', exportPdf: false, pricing: null };
+  find('Adjuntar archivo o foto').props.onPress();
+  nodes(render()).find(node => node.type === 'Pressable' && node.props.children?.props?.children === 'Galería').props.onPress();
+  await settle();
+  find('Enviar mensaje').props.onPress();
+  await settle();
+  nodes(render()).find(node => node.props.title === 'Confirmar').props.onPress();
+  await settle();
+  chatOverride = response({ kind: 'product_sheet', reference: 1, sheet: { source: 'products', photo: 'attached' } });
+  find('Mensaje al asistente').props.onChangeText('Ahora haz su ficha con esa foto.');
+  find('Enviar mensaje').props.onPress();
+  await settle();
+  assert.equal(requests.at(-1).productSheets, true);
+  assert.deepEqual(requests.at(-1).availableSheetPhoto, { source: 'products', id: '1' });
+  assert.equal(requests.at(-1).photoBase64, undefined);
+  assert.equal(sheetPreparations.at(-1).sheetPhoto.source, 'products');
+  assert.equal(sheets.length, 0);
+  assert.equal(shared.length, 0);
+  nodes(render()).find(node => node.props.title === 'Confirmar ficha').props.onPress();
+  await settle();
+  assert.equal(sheets.length, 1);
+  assert.equal(sheets[0].attachedPhoto, photo);
+  assert.equal(shared.length, 0);
+  assert.equal(nodes(render()).find(node => node.props.title === 'Confirmar ficha'), undefined);
+  nodes(render()).find(node => node.props.title === 'Ver PDF').props.onPress();
+  const preview = nodes(render()).find(node => node.type === 'AssistantPdfPreview');
+  assert.equal(preview.props.pdf, pdf, 'La vista previa usa el mismo archivo que Compartir.');
+  await preview.props.onShare();
+  assert.equal(shared[0], pdf);
+  preview.props.onClose();
+  assert.equal(nodes(render()).find(node => node.type === 'AssistantPdfPreview'), undefined);
+  const sheetHistory = await (modules['../lib/assistantHistory'] as any).loadAssistantHistory(scope);
+  const sheetThread = sheetHistory.threads.find((thread: any) => thread.id === sheetHistory.activeId);
+  assert.equal(sheetThread.memory.lastTask.kind, 'product_sheet');
+  assert.equal(sheetThread.memory.taskStatus, 'completed');
+  assert.doesNotMatch(JSON.stringify(sheetThread), /JVBERi0|\/9j\/2Q|file:\/\/\/cache/);
+
+  const newChat = () => {
+    find('Historial de chats').props.onPress();
+    nodes(render()).find(node => node.props.title === 'Nuevo chat').props.onPress();
+  };
+  const sequenceWrites: any[] = [], sequenceReads: any[] = [];
+  let failPreparation = true;
+  businessTools = {
+    documentActions: true, productSheets: true, workflows: true,
+    prepare: async task => {
+      sequenceReads.push(task);
+      if (task.kind === 'convert_quote' && failPreparation) { failPreparation = false; throw new TestApiError(0, 'Sin conexión al preparar la venta.', 'NETWORK_ERROR'); }
+      return { message: task.kind === 'draft_quote' ? 'Revisa la cotización.' : task.kind === 'convert_quote' ? 'Revisa la conversión.' : 'Revisa la entrega.',
+        write: task.kind === 'draft_quote'
+          ? { kind: 'draft_quote', clientId: 2, total: 36, items: [{ description: 'Foco', quantity: 3, unit: 'Unidad', unitPrice: 12 }] }
+          : task.kind === 'convert_quote'
+            ? { kind: 'convert_quote', id: task.reference!, version: 'c'.repeat(64), paymentMethod: 'por_pagar', initialPayment: 10 }
+            : { kind: 'delivery', id: task.reference!, delivered: false, version: 'd'.repeat(64) } };
+    },
+    confirm: async (task, operationId) => {
+      sequenceWrites.push({ task, operationId });
+      return { message: task.kind === 'draft_quote' ? 'Cotización #73 guardada.' : task.kind === 'convert_quote' ? 'Venta #88 guardada.' : 'Entrega #88 lista.',
+        documents: [{ kind: task.kind === 'draft_quote' ? 'quote' : task.kind === 'convert_quote' ? 'sale' : 'delivery',
+          id: task.kind === 'draft_quote' ? 73 : 88, label: 'Abrir documento' }] };
+    },
+    open() {}, share: async value => { shared.push(value); }, money: value => String(value),
+  };
+  newChat();
+  chatOverride = { ...response({ kind: 'draft_quote', client: 'David', document: { items: [{ action: 'add', query: 'Foco', quantity: 3 }] } }),
+    nextSteps: [{ from: 'quote', task: { kind: 'convert_quote', document: { paymentMethod: 'por_pagar', initialPayment: 10 } } },
+      { from: 'sale', task: { kind: 'delivery' } }] };
+  find('Mensaje al asistente').props.onChangeText('Cotiza tres focos para David, luego venta con abono diez y nota de entrega.');
+  find('Enviar mensaje').props.onPress();
+  await settle();
+  assert.equal(requests.at(-1).workflows, true);
+  assert.equal(sequenceWrites.length, 0);
+  assert.match(JSON.stringify(render()), /Paso 1 de 3/);
+  nodes(render()).find(node => node.props.title === 'Confirmar').props.onPress();
+  await settle();
+  assert.equal(sequenceWrites.length, 1);
+  assert.match(JSON.stringify(render()), /Sin conexión al preparar la venta/);
+  assert.equal(nodes(render()).find(node => node.props.title === 'Retomar confirmación'), undefined);
+  const beforeResume = sequenceReads.length;
+  await remount();
+  assert.equal(sequenceWrites.length, 1, 'Abrir un historial no ejecuta pasos pendientes.');
+  assert.equal(sequenceReads.length, beforeResume, 'Retomar siempre requiere un gesto explícito al reabrir.');
+  assert.match(JSON.stringify(render()), /Paso 2 de 3/);
+  nodes(render()).find(node => node.props.title === 'Continuar tarea').props.onPress();
+  await settle();
+  assert.equal(sequenceReads.at(-1).reference, 73, 'La conversión usa la cotización realmente guardada.');
+  assert.equal(sequenceWrites.length, 1);
+  find('Cancelar pasos pendientes').props.onPress();
+  assert.equal(nodes(render()).find(node => node.props.title === 'Confirmar'), undefined);
+  assert.equal(find('Progreso de tarea encadenada'), undefined);
+  assert.equal(sequenceWrites.length, 1);
+
+  newChat();
+  find('Mensaje al asistente').props.onChangeText('Crea cotización, luego venta a crédito con diez de abono y entrega.');
+  find('Enviar mensaje').props.onPress();
+  await settle();
+  nodes(render()).find(node => node.props.title === 'Confirmar').props.onPress();
+  await settle();
+  assert.equal(sequenceWrites.length, 2);
+  assert.match(JSON.stringify(render()), /Paso 2 de 3/);
+  nodes(render()).find(node => node.props.title === 'Confirmar').props.onPress();
+  await settle();
+  assert.equal(sequenceWrites.length, 3);
+  assert.equal(sequenceReads.at(-1).kind, 'delivery');
+  assert.equal(sequenceReads.at(-1).reference, 88);
+  assert.match(JSON.stringify(render()), /Paso 3 de 3/);
+  nodes(render()).find(node => node.props.title === 'Confirmar').props.onPress();
+  await settle();
+  assert.equal(sequenceWrites.length, 4);
+  assert.match(JSON.stringify(render()), /Tarea completada/);
+  assert.equal(new Set(sequenceWrites.map(write => write.operationId)).size, 4);
+  assert.equal(shared.length, 1, 'Ningún paso comparte PDFs sin pulsar Compartir.');
+
+  newChat();
+  businessTools = { ...businessTools, prepare: async (task, _selected, _page, _signal, sheetPhoto) => {
+    sheetPreparations.push({ task, sheetPhoto });
+    return { message: 'Revisa la ficha del producto confirmado.', sheet: proposal };
+  }, createSheet: async (sheet, _signal, attachedPhoto) => { sheets.push({ sheet, attachedPhoto }); return { message: 'Ficha lista.', pdf }; } };
+  chatOverride = { text: 'Registramos el producto y después su ficha.', action: 'product', exportPdf: false, pricing: null,
+    nextSteps: [{ from: 'product', task: { kind: 'product_sheet', sheet: { photo: 'attached' } } }] };
+  find('Adjuntar archivo o foto').props.onPress();
+  nodes(render()).find(node => node.type === 'Pressable' && node.props.children?.props?.children === 'Galería').props.onPress();
+  await settle();
+  find('Enviar mensaje').props.onPress();
+  await settle();
+  nodes(render()).find(node => node.props.title === 'Confirmar').props.onPress();
+  await settle();
+  assert.equal(sheetPreparations.at(-1).task.reference, 1);
+  assert.ok(nodes(render()).find(node => node.props.title === 'Confirmar ficha'), 'La ficha se prepara sin un segundo mensaje.');
+  assert.equal(sheets.length, 1, 'Preparar el segundo paso todavía no genera el PDF.');
+  nodes(render()).find(node => node.props.title === 'Confirmar ficha').props.onPress();
+  await settle();
+  assert.equal(sheets.length, 2);
+  assert.equal(sheets.at(-1).attachedPhoto, photo);
+  assert.match(JSON.stringify(render()), /Tarea completada/);
+  assert.equal(shared.length, 1);
 });

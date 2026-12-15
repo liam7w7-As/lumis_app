@@ -96,10 +96,10 @@ function ScanImportSession({ catalog, token, scope, disabled = false, suspended 
   const allowed = () => alive.current && !current.current.disabled && !!engine.current && !work.current && !pageWork.current && !engine.current.snapshot().reading;
   const update = (operation: () => Promise<void>) => { if (allowed()) { setLocalError(null); void operation().catch(report); } };
   const preparation = state.draft.preparation;
-  const preparing = !!preparation && !pdfFailed;
+  const preparing = !!preparation && !preparation.paused && !pdfFailed;
   const review = useMemo(() => validateImportRows(state.draft.rows, catalog.id, 'auto', [], { preserveEmptyUnit: true }), [state.draft.rows, catalog.id]);
   const unsupportedPages = state.draft.pages.some(page => page.status !== 'ready');
-  const canRead = state.ready && !disabled && !working && !saving && !preparation && !state.reading && unsupportedPages && connected;
+  const canRead = state.ready && !disabled && !working && !saving && (!preparation || preparation.paused === true) && !state.reading && unsupportedPages && connected;
   // A partially read document is never silently treated as a complete import.
   const canSave = state.ready && !disabled && !working && !saving && !preparation && !state.reading && !unsupportedPages && !!review.items.length && !review.issues.length;
   const close = async () => {
@@ -107,7 +107,7 @@ function ScanImportSession({ catalog, token, scope, disabled = false, suspended 
     try {
       cancellation.current?.abort();
       // No review was loaded, so leaving must not retry a failing read or overwrite its SQL draft.
-      if (engine.current?.snapshot().ready) { await engine.current.cancel(); await engine.current.flush(); }
+      if (engine.current?.snapshot().ready) { await engine.current.cancel(); if (engine.current.snapshot().draft.preparation) await engine.current.pausePdf(); await engine.current.flush(); }
       if (alive.current) current.current.onClose();
     } catch (problem) { report(problem); }
   };
@@ -132,7 +132,7 @@ function ScanImportSession({ catalog, token, scope, disabled = false, suspended 
     try {
       picked = await selectCatalogPdf(abort.signal, selected);
       if (!picked || !alive.current || abort.signal.aborted) return;
-      if (engine.current!.snapshot().draft.pages.length >= CATALOG_SCAN_MAX_PAGES) throw new Error('Ya añadiste 50 páginas. Guarda esta parte antes de continuar.');
+      if (engine.current!.snapshot().draft.pages.length >= CATALOG_SCAN_MAX_PAGES) throw new Error('La revisión llegó a 500 páginas con contenido. Guarda esta parte antes de continuar.');
       if (picked.fingerprint && engine.current!.snapshot().draft.pages.some(page => page.fingerprint?.startsWith(picked!.fingerprint + ':'))) {
         throw new Error('Este PDF ya está añadido a la revisión.');
       }
@@ -186,23 +186,40 @@ function ScanImportSession({ catalog, token, scope, disabled = false, suspended 
         width: value.width, height: value.height, status: 'queued', error: null, warnings: [],
         ...(before.document.fingerprint ? { fingerprint: before.document.fingerprint + ':' + value.page } : {}) };
       await engine.current.prepared(page); uri = null;
-      if (!engine.current.snapshot().draft.preparation) {
-        await removeCatalogMedia(before.document.uri);
+      const next = engine.current.snapshot().draft.preparation;
+      if (!next || next.paused) {
+        if (!next) await removeCatalogMedia(before.document.uri);
         if (automaticDocument.current === before.document.id) {
-          automaticDocument.current = null;
           pageWork.current = false;
           await read();
-          if (alive.current) setAutoReview(true);
         }
       }
     } catch (problem) { if (alive.current) { setPdfFailed(true); report(problem); } }
     finally { if (uri) await removeCatalogMedia(uri); pageWork.current = false; }
   };
+  const pdfSkipped = async ({ from, through }: { from: number; through: number }) => {
+    if (!alive.current || pageWork.current || !engine.current || pdfFailed) return;
+    const before = engine.current.snapshot().draft.preparation;
+    if (!before || from !== before.nextPage) return;
+    pageWork.current = true;
+    try {
+      await engine.current.skipped(from, through);
+      if (!engine.current.snapshot().draft.preparation) {
+        await removeCatalogMedia(before.document.uri);
+        pageWork.current = false;
+        if (!engine.current.snapshot().draft.pages.length) { automaticDocument.current = null; setLocalError('No se encontraron páginas con contenido para leer. El PDF original se conserva.'); }
+        else if (automaticDocument.current === before.document.id) await read();
+      }
+    } catch (problem) { if (alive.current) { setPdfFailed(true); report(problem); } }
+    finally { pageWork.current = false; }
+  };
   const read = async (id?: string) => {
-    if (!allowed() || engine.current!.snapshot().draft.preparation) return;
+    const currentPdf = engine.current?.snapshot().draft.preparation;
+    if (!allowed() || currentPdf && !currentPdf.paused) return;
     if (!current.current.connected) { setLocalError('Necesitas internet para leer las páginas. Puedes conservar este borrador y continuar después.'); return; }
     work.current = true;
     setLocalError(null);
+    if (!id && currentPdf) automaticDocument.current = currentPdf.document.id;
     try {
       await current.current.catalogs.refresh();
       if (alive.current && !current.current.disabled) {
@@ -215,6 +232,33 @@ function ScanImportSession({ catalog, token, scope, disabled = false, suspended 
     }
     catch (problem) { report(problem); }
     finally { work.current = false; }
+    if (!alive.current || id || engine.current!.snapshot().error) return;
+    const next = engine.current!.snapshot().draft;
+    if (next.pages.some(page => page.status !== 'ready')) return;
+    if (next.preparation?.paused && automaticDocument.current === next.preparation.document.id) {
+      try { await engine.current!.resumePdf(); } catch (problem) { automaticDocument.current = null; report(problem); }
+    } else if (!next.preparation) { automaticDocument.current = null; setAutoReview(true); }
+  };
+  const pause = async () => {
+    automaticDocument.current = null;
+    try { await engine.current?.cancel(); if (engine.current?.snapshot().draft.preparation) await engine.current.pausePdf(); }
+    catch (problem) { report(problem); }
+  };
+  const continuePdf = async () => {
+    if (!allowed()) return;
+    automaticDocument.current = autoReadPdf ? preparation?.document.id ?? null : null;
+    setPdfFailed(false); setLocalError(null);
+    try { await engine.current!.resumePdf(); } catch (problem) { report(problem); }
+  };
+  const finishPdf = async () => {
+    if (!allowed() || !preparation?.paused) return;
+    const unread = engine.current!.snapshot().draft.pages.filter(page => page.status !== 'ready');
+    try {
+      await engine.current!.finishPdf();
+      await Promise.all([preparation.document.uri, ...unread.map(page => page.uri)].map(removeCatalogMedia));
+      automaticDocument.current = null; setLocalError(null); setAutoReview(true);
+    }
+    catch (problem) { report(problem); }
   };
   const remove = async (id: string) => {
     if (!allowed() || preparation) return;
@@ -261,17 +305,21 @@ function ScanImportSession({ catalog, token, scope, disabled = false, suspended 
     void autoSave.current();
   }, [inline, autoReview, canSave, suspended]);
   const quota = license?.quotas.scans.remaining;
-  const statusText = saving ? 'Guardando artículos…' : preparing ? `Preparando PDF · página ${preparation.nextPage}${preparation.total ? ` de ${preparation.total}` : ''}`
-    : working ? 'Preparando archivos…' : state.reading ? `Leyendo página ${state.progress?.current ?? 1} de ${state.progress?.total ?? 1}…` : '';
+  const statusText = saving ? 'Guardando artículos…' : state.reading ? `Leyendo página ${state.progress?.current ?? 1} de ${state.progress?.total ?? 1} del bloque…`
+    : preparing ? `Preparando PDF por bloques · página ${preparation.nextPage}${preparation.total ? ` de ${preparation.total}` : ''}`
+    : preparation?.paused ? `Bloque preparado · siguiente página ${preparation.nextPage}${preparation.total ? ` de ${preparation.total}` : ''}`
+    : working ? 'Preparando archivos…' : '';
   return <>
     {inline && !suspended && !localError && !state.error && !pdfFailed && (!autoReview || canSave) &&
       <FormModal inline visible title="Leyendo PDF" onClose={onClose}><Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>{statusText || 'Preparando la revisión del catálogo…'}</Text></FormModal>}
-    <CatalogScanReview inline={inline} visible={!suspended && (!inline || !!localError || !!state.error || pdfFailed || (autoReview && !canSave && !saving))}
+    <CatalogScanReview inline={inline} visible={!suspended && (!inline || !!preparation?.paused || !!localError || !!state.error || pdfFailed || (autoReview && !canSave && !saving))}
       pdfOnly={assistant} title={assistant ? 'Importar PDF del proveedor' : catalog.name} pages={state.draft.pages} rows={state.draft.rows} issues={review.issues} ready={state.ready}
       busy={working || saving || preparing} reading={state.reading} canRead={canRead} canSave={canSave} disabled={disabled}
       statusText={statusText} error={localError || state.error} hasDraft={!!preparation || !!state.draft.pages.length || !!state.draft.rows.length}
       recovery={!state.ready && !!state.error} onRecover={() => { void recover(); }}
-      quotaText={quota === null ? 'Escaneos sin límite en tu plan.' : quota === undefined ? 'Cada página leída utiliza un escaneo del plan.' : `${quota} ${quota === 1 ? 'escaneo disponible' : 'escaneos disponibles'} · Cada página utiliza un escaneo.`}
+      quotaText={(quota === null ? 'Escaneos sin límite en tu plan.' : quota === undefined ? 'Cada página con contenido utiliza un escaneo del plan.' : `${quota} ${quota === 1 ? 'escaneo disponible' : 'escaneos disponibles'} · Cada página con contenido utiliza un escaneo.`) + (state.draft.skippedPages ? ` ${state.draft.skippedPages} páginas sin contenido omitidas sin usar IA.` : '')}
+      pdfProgress={preparation ? { current: preparation.nextPage, total: preparation.total, paused: !!preparation.paused, skipped: state.draft.skippedPages ?? 0 } : undefined}
+      onContinuePdf={() => { void continuePdf(); }} onFinishPdf={() => { void finishPdf(); }}
       onPdf={() => { void choosePdf(); }} onImages={source => { void chooseImages(source); }} onRead={() => { void read(); }}
       onRetry={id => { void read(id); }} onRemove={remove} onToggle={id => update(() => engine.current!.toggle(id))}
       onEdit={async (id, values) => {
@@ -279,9 +327,9 @@ function ScanImportSession({ catalog, token, scope, disabled = false, suspended 
         setLocalError(null);
         try { await engine.current!.edit(id, values); } catch (problem) { report(problem); throw problem; }
       }} onSave={() => { void save(); }} onClose={() => { void close(); }}
-      onDiscard={discard} onCancel={() => { void engine.current?.cancel().catch(report); }} />
-    {preparing && <SupplierCatalogPdfRenderer key={preparation.document.id + ':' + pdfAttempt} document={preparation.document}
-      page={preparation.total === null ? null : preparation.nextPage} onDocument={total => { void pdfDocument(total); }} onPage={value => { void pdfPage(value); }}
+      onDiscard={discard} onCancel={() => { void pause(); }} />
+    {!!preparation && !pdfFailed && <SupplierCatalogPdfRenderer key={preparation.document.id + ':' + pdfAttempt} document={preparation.document}
+      page={preparation.total === null || preparation.paused ? null : preparation.nextPage} onDocument={total => { void pdfDocument(total); }} onPage={value => { void pdfPage(value); }} onSkipped={value => { void pdfSkipped(value); }}
       onError={text => { if (alive.current) { setPdfFailed(true); setLocalError(text + ' Pulsa PDF para reintentar o descarta esta revisión.'); } }} />}
   </>;
 }

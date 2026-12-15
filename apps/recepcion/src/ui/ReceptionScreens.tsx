@@ -320,6 +320,7 @@ export function HomeScreen({ user, status, syncError, stats, onRefresh, onLogout
 
   return (
     <Page>
+      {host.integrated ? <Title title="Recepción" scale={scale} onBack={() => { void run(onLogout, 'No se pudo volver.'); }} /> : <>
       <View style={styles.homeHeader}>
         <BrandMark />
         <IconButton icon="settings-outline" label="Abrir ajustes" onPress={onOpenSettings} />
@@ -332,6 +333,7 @@ export function HomeScreen({ user, status, syncError, stats, onRefresh, onLogout
         </View>
       </View>
       <ReadAloudButton text={`Recepción. Hola, ${user.name}. ${canCreate ? 'Registra un producto, consulta el catálogo o abre Ajustes.' : host.allows('markArt') ? 'Consulta los productos y prepara el material de diseño.' : 'Consulta las fichas de los productos de tu empresa.'}`} scale={scale} />
+      </>}
       {canCreate && onCreateProduct && <HomeAction title="Registrar producto" description="Escanea una ficha o escribe los datos" icon="add" primary scale={scale} onPress={onCreateProduct} />}
       {!canCreate && <HomeAction title="Productos" description={stats ? `${stats.pendingArt} con arte pendiente` : 'Consulta los productos del equipo'}
         icon="cube-outline" scale={scale} onPress={onOpenCatalog} primary />}
@@ -339,9 +341,9 @@ export function HomeScreen({ user, status, syncError, stats, onRefresh, onLogout
         {user.role === 'admin' && host.allows('viewCosts') && onOpenProductionCost && <HomeAction title="Costos de producción" description="Materiales, mano de obra y gastos" icon="calculator-outline" scale={scale} onPress={onOpenProductionCost} wide />}
         {canCreate && <HomeAction title="Productos" description={stats ? `${stats.products} registrados` : 'Consulta tus productos'}
           icon="cube-outline" scale={scale} onPress={onOpenCatalog} wide={stackedActions} />}
-        <HomeAction title="Ajustes" description="Ajusta el texto y la voz" icon="options-outline" scale={scale} onPress={onOpenSettings} wide={stackedActions} />
+        {!host.integrated && <HomeAction title="Ajustes" description="Ajusta el texto y la voz" icon="options-outline" scale={scale} onPress={onOpenSettings} wide={stackedActions} />}
       </View>
-      <View style={styles.card}>
+      {(!host.integrated || status !== 'online' || !!syncError || !!error) && <View style={styles.card}>
         <View style={styles.connection} accessibilityLiveRegion="polite">
           <View style={[styles.syncIcon, { backgroundColor: status === 'online' ? colors.successBackground : colors.tint }]}>
             {status === 'syncing' ? <ActivityIndicator color={colors.accent} /> : <Icon name={status === 'online' ? 'cloud-done-outline' : status === 'offline' ? 'cloud-offline-outline' : 'cloud-upload-outline'}
@@ -355,15 +357,16 @@ export function HomeScreen({ user, status, syncError, stats, onRefresh, onLogout
             disabled={status === 'offline' || status === 'syncing' || closing}
             onPress={() => void run(onRefresh, 'No se pudo actualizar. Inténtalo de nuevo.')} />
         </View>
-      </View>
+      </View>}
       {!!(error || syncError) && <Notice message={error || syncError || ''} scale={scale} />}
-      <View style={styles.actions}>
+      {host.integrated ? <Pressable accessibilityRole="button" accessibilityLabel="Preferencias de Recepción" onPress={onOpenSettings}
+        style={styles.modulePreferences}><Icon name="options-outline" size={18} /><Text style={[styles.description, { fontSize: 12 * scale }]}>Texto y voz</Text></Pressable> : <View style={styles.actions}>
         {user.role === 'admin' && host.allows('manageAccess') && onOpenTeam && <Button label="Usuarios de la empresa" icon="people-outline" onPress={host.onOpenSettings ?? onOpenTeam} scale={scale} tone="secondary" />}
         <Button label={host.integrated ? closing ? 'Volviendo a Lumis' : 'Volver a Lumis' : closing ? 'Cerrando sesión' : 'Cerrar sesión'} icon={host.integrated ? 'arrow-back' : 'log-out-outline'} busy={closing} scale={scale} tone="quiet" onPress={() => {
           setClosing(true);
           void run(onLogout, host.integrated ? 'No se pudo volver a Lumis.' : 'No se pudo cerrar sesión.').finally(() => setClosing(false));
         }} />
-      </View>
+      </View>}
     </Page>
   );
 }
@@ -373,6 +376,7 @@ export function SettingsScreen({ user, onChangeTextSize, onBack }: {
   onChangeTextSize: (value: TextSize) => Promise<void> | void;
   onBack?: () => void;
 }) {
+  const host = useReceptionHost();
   const styles = useReceptionStyles(baseStyles);
   const scale = factorFor(user.textSize);
   const [error, setError] = useState<string | null>(null);
@@ -388,7 +392,7 @@ export function SettingsScreen({ user, onChangeTextSize, onBack }: {
 
   return (
     <Page>
-      <Title title="Ajustes" scale={scale} onBack={onBack} />
+      <Title title={host.integrated ? 'Preferencias de Recepción' : 'Ajustes'} scale={scale} onBack={onBack} />
       <View style={styles.card}>
         <View style={styles.connection}><View style={styles.syncIcon}><Icon name="text-outline" /></View>
           <View style={styles.syncText}><Text accessibilityRole="header" style={[styles.headingSmall, { fontSize: 18 * scale }]}>Tamaño del texto</Text>
@@ -557,6 +561,7 @@ function NewAccountForm({ onBack, scale, online, onCreate }: {
 }
 
 const baseStyles = StyleSheet.create({
+  modulePreferences: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
   flex: { flex: 1 },
   safeArea: { flex: 1, backgroundColor: colors.background },
   scroll: { flexGrow: 1, paddingHorizontal: 20, paddingVertical: 16 },

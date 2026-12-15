@@ -18,10 +18,13 @@ export interface CatalogScanDraft {
   version: 1;
   pages: CatalogScanPage[];
   rows: CatalogScanRow[];
-  preparation: { document: { id: string; uri: string; name: string; fingerprint?: string }; total: number | null; nextPage: number } | null;
+  preparation: { document: { id: string; uri: string; name: string; fingerprint?: string }; total: number | null; nextPage: number; paused?: boolean } | null;
+  skippedPages?: number;
 }
 export const emptyCatalogScanDraft = (): CatalogScanDraft => ({ version: 1, pages: [], rows: [], preparation: null });
-export const CATALOG_SCAN_MAX_PAGES = 50;
+export const CATALOG_SCAN_MAX_PAGES = 500;
+export const CATALOG_PDF_MAX_PAGES = 20000;
+export const CATALOG_PDF_BLOCK_SIZE = 10;
 
 export interface CatalogScanReviewProps {
   inline?: boolean;
@@ -54,4 +57,7 @@ export interface CatalogScanReviewProps {
   onClose(): void;
   onDiscard(): void;
   onCancel(): void;
+  pdfProgress?: { current: number; total: number | null; paused: boolean; skipped: number };
+  onContinuePdf?(): void;
+  onFinishPdf?(): void;
 }

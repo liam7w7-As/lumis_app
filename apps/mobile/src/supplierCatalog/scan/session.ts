@@ -1,7 +1,7 @@
 import type { SupplierCatalogScanResult } from '../../../../api/src/contracts/supplierCatalogScan';
 import { cleanImportCell, IMPORT_FIELDS, type ImportField } from '../import/model';
 import { SUPPLIER_CATALOG_LIMITS } from '../../../../api/src/contracts/supplierCatalog';
-import { CATALOG_SCAN_MAX_PAGES, emptyCatalogScanDraft, type CatalogScanDraft, type CatalogScanPage, type CatalogScanRow } from './types';
+import { CATALOG_SCAN_MAX_PAGES, CATALOG_PDF_MAX_PAGES, CATALOG_PDF_BLOCK_SIZE, emptyCatalogScanDraft, type CatalogScanDraft, type CatalogScanPage, type CatalogScanRow } from './types';
 
 export interface CatalogScanSessionState {
   draft: CatalogScanDraft;
@@ -37,8 +37,10 @@ function decodeDraft(payload: string | null): CatalogScanDraft {
     || new Set(value.rows.map(row => row.id)).size !== value.rows.length
     || value.preparation !== null && (!value.preparation || !value.preparation.document || typeof value.preparation.document.id !== 'string'
       || typeof value.preparation.document.uri !== 'string' || typeof value.preparation.document.name !== 'string'
-      || !Number.isInteger(value.preparation.nextPage) || value.preparation.nextPage < 1 || value.preparation.nextPage > CATALOG_SCAN_MAX_PAGES + 1
-      || value.preparation.total !== null && (!Number.isInteger(value.preparation.total) || value.preparation.total < 1 || value.preparation.total > CATALOG_SCAN_MAX_PAGES))) throw invalid();
+      || value.preparation.paused !== undefined && typeof value.preparation.paused !== 'boolean'
+      || !Number.isInteger(value.preparation.nextPage) || value.preparation.nextPage < 1 || value.preparation.nextPage > CATALOG_PDF_MAX_PAGES + 1
+      || value.preparation.total !== null && (!Number.isInteger(value.preparation.total) || value.preparation.total < 1 || value.preparation.total > CATALOG_PDF_MAX_PAGES || value.preparation.nextPage > value.preparation.total)
+      || value.skippedPages !== undefined && (!Number.isInteger(value.skippedPages) || value.skippedPages < 0 || value.skippedPages > CATALOG_PDF_MAX_PAGES))) throw invalid();
   return { ...value, pages: value.pages.map(page => page.status === 'reading' ? { ...page, status: 'error', error: interrupted } : page) };
 }
 
@@ -93,7 +95,7 @@ export function createCatalogScanSession(options: {
     async flush() { await initialize(); await serial(() => persist()); },
     async addPages(pages: CatalogScanPage[]) {
       await change(current => {
-        if (current.pages.length + pages.length > CATALOG_SCAN_MAX_PAGES) throw new Error('Añade hasta 50 páginas por importación. Divide los catálogos más largos.');
+        if (current.pages.length + pages.length > CATALOG_SCAN_MAX_PAGES) throw new Error('La revisión admite hasta 500 páginas con contenido. Guarda esta parte antes de continuar.');
         const fingerprints = new Set(current.pages.flatMap(page => page.fingerprint ? [page.fingerprint] : []));
         for (const page of pages) {
           if (page.fingerprint && fingerprints.has(page.fingerprint)) throw new Error('Una de estas imágenes ya está añadida. Se conservan las páginas anteriores.');
@@ -106,8 +108,8 @@ export function createCatalogScanSession(options: {
     async pdfTotal(total: number) {
       await change(current => {
         if (!current.preparation) throw new Error('El PDF ya no está abierto.');
-        if (!Number.isInteger(total) || total < 1 || total + current.pages.length - current.preparation.nextPage + 1 > CATALOG_SCAN_MAX_PAGES) {
-          throw new Error('La importación admite hasta 50 páginas. Divide el PDF antes de añadirlo.');
+        if (!Number.isInteger(total) || total < 1 || total > CATALOG_PDF_MAX_PAGES || current.preparation.nextPage > total) {
+          throw new Error('El PDF admite hasta 20 000 páginas.');
         }
         return { ...current, preparation: { ...current.preparation, total } };
       });
@@ -115,10 +117,38 @@ export function createCatalogScanSession(options: {
     async prepared(page: CatalogScanPage) {
       await change(current => {
         if (!current.preparation || page.pageNumber !== current.preparation.nextPage) throw new Error('La preparación del PDF cambió.');
-        if (current.pages.length >= CATALOG_SCAN_MAX_PAGES) throw new Error('Añade hasta 50 páginas por importación.');
+        if (current.pages.length >= CATALOG_SCAN_MAX_PAGES) throw new Error('La revisión llegó a 500 páginas con contenido. Guarda esta parte.');
         const nextPage = page.pageNumber + 1;
+        const pending = current.pages.filter(value => value.status !== 'ready').length + 1;
         return { ...current, pages: [...current.pages, copy(page)], preparation: current.preparation.total !== null && nextPage > current.preparation.total
-          ? null : { ...current.preparation, nextPage } };
+          ? null : { ...current.preparation, nextPage, paused: current.preparation.paused || pending >= CATALOG_PDF_BLOCK_SIZE } };
+      });
+    },
+    async skipped(from: number, through: number) {
+      await change(current => {
+        const prep = current.preparation;
+        if (!prep || from !== prep.nextPage || !Number.isInteger(through) || through < from || through >= from + 100 || prep.total === null || through > prep.total)
+          throw new Error('La preparación del PDF cambió.');
+        return { ...current, skippedPages: (current.skippedPages ?? 0) + through - from + 1,
+          preparation: through === prep.total ? null : { ...prep, nextPage: through + 1 } };
+      });
+    },
+    async pausePdf() { await change(current => ({ ...current, preparation: current.preparation ? { ...current.preparation, paused: true } : null })); },
+    async resumePdf() {
+      await change(current => {
+        if (current.pages.some(page => page.status !== 'ready')) throw new Error('Lee o quita las páginas pendientes antes del siguiente bloque.');
+        if (current.pages.length >= CATALOG_SCAN_MAX_PAGES || current.rows.length > SUPPLIER_CATALOG_LIMITS.importRows - 100)
+          throw new Error('La revisión está completa. Guarda esta parte antes de leer más productos.');
+        return { ...current, preparation: current.preparation ? { ...current.preparation, paused: false } : null };
+      });
+    },
+    async finishPdf() {
+      await change(current => {
+        if (!current.preparation?.paused) throw new Error('Pausa el PDF antes de finalizar esta parte.');
+        const pages = current.pages.filter(page => page.status === 'ready');
+        const ids = new Set(pages.map(page => page.id));
+        if (!current.rows.some(row => ids.has(row.pageId))) throw new Error('Todavía no hay artículos leídos para guardar.');
+        return { ...current, preparation: null, pages, rows: current.rows.filter(row => ids.has(row.pageId)) };
       });
     },
     async removePage(id: string) { await change(current => ({ ...current, pages: current.pages.filter(page => page.id !== id), rows: current.rows.filter(row => row.pageId !== id) })); },
@@ -128,7 +158,7 @@ export function createCatalogScanSession(options: {
     async toggle(id: string) { await change(current => ({ ...current, rows: current.rows.map(row => row.id === id ? { ...row, included: !row.included } : row) })); },
     async readPages(id?: string) {
       await initialize();
-      if (stopped || reading || draft.preparation) return;
+      if (stopped || reading || draft.preparation && !draft.preparation.paused) return;
       const pages = draft.pages.filter(page => id ? page.id === id && page.status !== 'ready' : page.status !== 'ready');
       if (!pages.length) return;
       const sequence = ++request;

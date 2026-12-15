@@ -12,6 +12,7 @@ import { pool } from '../db/pool';
 import { badRequest, conflict, notFound } from '../middlewares/errorHandler';
 import { AuthRequest, requireAuth, scopeToBusiness } from '../middlewares/requireAuth';
 import { assistantWriteId, auditAssistantWrite } from '../lib/assistantAudit';
+import { registerAssistantDocumentEdit } from './assistantDocumentEdit';
 
 interface QuoteRow extends RowDataPacket {
   id: number;
@@ -67,6 +68,7 @@ async function rollbackQuiet(conn: PoolConnection): Promise<void> {
 export const quotesRouter = Router();
 quotesRouter.use(requireAuth, scopeToBusiness('quotes'));
 registerItemActions(quotesRouter, 'quote');
+registerAssistantDocumentEdit(quotesRouter, 'quote');
 
 quotesRouter.get('/', requireAuth, async (req: AuthRequest, res, next) => {
   try {
@@ -100,6 +102,8 @@ quotesRouter.get('/', requireAuth, async (req: AuthRequest, res, next) => {
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 const createQuoteSchema = z.object({
+  clientDetails: documentClientSchema.optional(),
+  createdAt: documentDateSchema.optional(),
   solicitud_id: z.string().trim().min(1).max(100).regex(/^[A-Za-z0-9_-]+$/).optional(),
   clientId: z.number().int().positive().nullable().optional(),
   branchId: z.number().int().positive().nullable().optional(),
@@ -204,13 +208,13 @@ quotesRouter.post('/', requireAuth, async (req: AuthRequest, res, next) => {
   const conn = await pool.getConnection();
   try {
     const parsed = createQuoteSchema.parse(req.body);
-    const { clientId = null, branchId = null, notes = null, solicitud_id, includeSeal, showNotes, includeSignature } = parsed;
+    const { clientId = null, clientDetails, createdAt, branchId = null, notes = null, solicitud_id, includeSeal, showNotes, includeSignature } = parsed;
     const { solicitud_id: _key, ...payload } = parsed;
     const requestHash = createHash('sha256').update(JSON.stringify(payload)).digest('hex');
     await conn.beginTransaction();
     const assistantId = await assistantWriteId(req, conn, 'draft_quote');
-    if (assistantId && parsed.items.some(item => !item.productId || round2(item.quantity) !== item.quantity || round2(item.unitPrice) !== item.unitPrice))
-      throw badRequest('Una cotización del asistente requiere productos registrados y cantidades y precios con hasta dos decimales.');
+    if (assistantId && parsed.items.some(item => item.createProduct || item.fromScan || round2(item.quantity) !== item.quantity || round2(item.unitPrice) !== item.unitPrice))
+      throw badRequest('El asistente requiere artículos completos y cantidades y precios con hasta dos decimales; no modifica el catálogo al guardar el documento.');
     await assertWritable(req.businessId!, req.userId!, conn, true);
     if (solicitud_id) {
       const [previous] = await conn.query<RowDataPacket[]>(
@@ -277,10 +281,11 @@ quotesRouter.post('/', requireAuth, async (req: AuthRequest, res, next) => {
 
     const [ins] = await conn.query<ResultSetHeader>(
       `INSERT INTO quotes (business_id, user_id, client_id, branch_id, status, notes, total,
-          include_seal, show_notes, include_signature)
-       VALUES (?, ?, ?, ?, 'borrador', ?, ?, ?, ?, ?)`,
+          include_seal, show_notes, include_signature,client_details,created_at,client_name_override)
+       VALUES (?, ?, ?, ?, 'borrador', ?, ?, ?, ?, ?, ?, ?, ?)`,
       [req.businessId, req.userId, clientId, branchId, notes, total,
-        includeSeal ? 1 : 0, showNotes ? 1 : 0, includeSignature ? 1 : 0],
+        includeSeal ? 1 : 0, showNotes ? 1 : 0, includeSignature ? 1 : 0,
+        clientDetails === undefined ? null : JSON.stringify(clientDetails), createdAt === undefined ? new Date() : new Date(createdAt), clientDetails?.name ?? null],
     );
     for (const l of lines) {
       await conn.query(

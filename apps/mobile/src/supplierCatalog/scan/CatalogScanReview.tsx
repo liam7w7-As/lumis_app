@@ -15,7 +15,8 @@ const pageStatus: Record<CatalogScanPage['status'], string> = { queued: 'Lista p
 /** Persistence and requests belong to the reader; this view reviews its current draft. */
 export function CatalogScanReview(props: CatalogScanReviewProps) {
   const { visible, pdfOnly = false, title, pages, rows, issues, ready, busy, reading, canRead, canSave, disabled, statusText, error, quotaText,
-    onPdf, onImages, onRead, onRetry, onRemove, onToggle, onEdit, onSave, onClose, onDiscard, onCancel, hasDraft, recovery = false, onRecover } = props;
+    onPdf, onImages, onRead, onRetry, onRemove, onToggle, onEdit, onSave, onClose, onDiscard, onCancel, hasDraft, recovery = false, onRecover,
+    pdfProgress, onContinuePdf, onFinishPdf } = props;
   const { colors } = useTheme();
   const [rowPage, setRowPage] = useState(0), [sheetPage, setSheetPage] = useState(0);
   const [editDraft, setEditing] = useState<CatalogScanRow | null>(null);
@@ -75,10 +76,17 @@ export function CatalogScanReview(props: CatalogScanReviewProps) {
   </View>;
   const footer = <>
     {!!rows.length && <Text style={[styles.caption, { color: colors.muted, textAlign: 'center' }]}>{selected} de {rows.length} {rows.length === 1 ? 'artículo seleccionado' : 'artículos seleccionados'}</Text>}
-    {reading ? <Pressable accessibilityRole="button" accessibilityLabel="Pausar lectura" onPress={onCancel}
+    {reading || pdfProgress && !pdfProgress.paused ? <Pressable accessibilityRole="button" accessibilityLabel="Pausar lectura" onPress={onCancel}
       style={[styles.outlineButton, { borderColor: colors.primary }]}><Ionicons name="pause-outline" size={20} color={colors.primary} /><Text style={[styles.actionText, { color: colors.primary }]}>Pausar lectura</Text></Pressable>
       : !!pages.length && <Pressable accessibilityRole="button" accessibilityLabel="Leer páginas" disabled={locked || !canRead} onPress={() => { if (!locked && canRead) onRead(); }}
         style={[styles.outlineButton, { borderColor: colors.primary, opacity: locked || !canRead ? 0.4 : 1 }]}><Ionicons name="sparkles-outline" size={20} color={colors.primary} /><Text style={[styles.actionText, { color: colors.primary }]}>Leer páginas</Text></Pressable>}
+    {pdfProgress?.paused && <>
+      {!pages.some(page => page.status !== 'ready') && <PrimaryButton title="Continuar con el siguiente bloque" disabled={locked} onPress={() => { if (!locked) onContinuePdf?.(); }} />}
+      {!!rows.length && <Pressable accessibilityRole="button" accessibilityLabel="Finalizar con lo leído" disabled={locked} style={styles.outlineButton}
+        onPress={() => { if (locked) return; const from = Math.min(pdfProgress.current, ...pages.filter(page => page.status !== 'ready' && page.sourceType === 'pdf').map(page => page.pageNumber)); feedback.warning('Finalizar esta parte', `Solo se guardarán los artículos de las páginas completadas. Las páginas desde la ${from} no se analizarán ahora. Tu PDF original se conserva.`, [
+          { text: 'Seguir leyendo', style: 'cancel' }, { text: 'Finalizar esta parte', onPress: () => onFinishPdf?.() },
+        ]); }}><Text style={[styles.caption, { color: colors.muted }]}>Finalizar con lo leído</Text></Pressable>}
+    </>}
     <PrimaryButton title={pdfOnly ? 'Elegir proveedor' : 'Guardar artículos'} icon="checkmark" disabled={locked || !canSave} onPress={() => { if (!locked && canSave) onSave(); }} />
     {!!(hasDraft || recovery || pages.length || rows.length) && !reading && <Pressable accessibilityRole="button" accessibilityLabel="Descartar borrador de escaneo" disabled={!canDiscard}
       onPress={discard} style={styles.discard}><Text style={[styles.caption, { color: canDiscard ? colors.error : colors.muted }]}>Descartar borrador</Text></Pressable>}
@@ -87,6 +95,7 @@ export function CatalogScanReview(props: CatalogScanReviewProps) {
     <FormModal inline={props.inline} visible={visible && (!props.inline || !editing)} title={title} icon="scan-outline" scrollRef={scrollRef} onClose={() => { if (!applyingRef.current) { setEditing(null); onClose(); } }} footer={footer}>
       <View style={styles.internet}><Ionicons name="cloud-outline" size={17} color={colors.muted} /><Text style={[styles.caption, { color: colors.muted }]}>La lectura necesita internet.</Text></View>
       {!!quotaText && <Text style={[styles.caption, { color: colors.muted }]}>{quotaText}</Text>}
+      {!!pdfProgress && <Text style={[styles.caption, { color: colors.muted }]}>Lectura por bloques de hasta 10 páginas con contenido. Puedes pausar y continuar desde este teléfono.</Text>}
       {!ready && <ActivityIndicator accessibilityLabel="Recuperando escaneo guardado" color={colors.primary} />}
       {(busy || reading || !!statusText) && <View accessibilityRole="progressbar" style={[styles.notice, { backgroundColor: colors.background, borderColor: colors.border }]}>
         {(busy || reading) && <ActivityIndicator color={colors.primary} />}<Text style={[styles.body, { color: colors.text }]}>{statusText || (reading ? 'Leyendo tus páginas…' : 'Preparando páginas…')}</Text>
@@ -99,8 +108,8 @@ export function CatalogScanReview(props: CatalogScanReviewProps) {
       <View style={styles.sources}>
         {([['PDF', 'document-text-outline', onPdf], ['Galería', 'images-outline', () => onImages('library')], ['Cámara', 'camera-outline', () => onImages('camera')]] as [string, keyof typeof Ionicons.glyphMap, () => void][])
           .filter(([label]) => !pdfOnly || label === 'PDF')
-          .map(([label, icon, action]) => <Pressable key={label} accessibilityRole="button" accessibilityLabel={`Añadir ${label}`} disabled={locked} onPress={() => { if (!locked) action(); }}
-            style={[styles.source, { borderColor: colors.primary, backgroundColor: colors.primary + '0d', opacity: locked ? 0.4 : 1 }]}>
+          .map(([label, icon, action]) => <Pressable key={label} accessibilityRole="button" accessibilityLabel={`Añadir ${label}`} disabled={locked || !!pdfProgress && label !== 'PDF'} onPress={() => { if (!locked && (!pdfProgress || label === 'PDF')) action(); }}
+            style={[styles.source, { borderColor: colors.primary, backgroundColor: colors.primary + '0d', opacity: locked || !!pdfProgress && label !== 'PDF' ? 0.4 : 1 }]}>
             <Ionicons name={icon} size={23} color={colors.primary} /><Text style={[styles.actionText, { color: colors.primary }]}>{label}</Text></Pressable>)}
       </View>
       {!!pages.length && <>

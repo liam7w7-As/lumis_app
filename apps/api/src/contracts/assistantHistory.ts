@@ -1,0 +1,22 @@
+import type { AssistantTask, AssistantChatTurn } from './assistantChat';
+
+export const ASSISTANT_HISTORY_LIMIT = 20;
+export const ASSISTANT_TURN_LIMIT = 40;
+export const ASSISTANT_MEMORY_LIMIT = 1800;
+export type AssistantMemory = {
+  summary?: string;
+  lastTask?: AssistantTask;
+  taskStatus?: 'review' | 'completed' | 'cancelled';
+  selectedProducts?: { id: number; name: string }[];
+};
+export type AssistantStoredTurn = AssistantChatTurn & { attachmentLabel?: string; context?: string };
+export type AssistantConversationContent = {
+  id: string;
+  changeId: string;
+  title: string;
+  turns: AssistantStoredTurn[];
+  memory: AssistantMemory;
+};
+export type AssistantRemoteThread = AssistantConversationContent & { revision: number; updatedAt: string };
+export type AssistantHistoryWrite = { baseRevision: number; conversation: AssistantConversationContent };
+export type AssistantHistoryResponse = { state: 'saved' | 'conflict'; thread: AssistantRemoteThread };

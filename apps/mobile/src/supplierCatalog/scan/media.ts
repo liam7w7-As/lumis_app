@@ -1,11 +1,10 @@
 import { Directory, File, FileMode, Paths } from 'expo-file-system';
-import { Platform } from 'react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import * as Crypto from 'expo-crypto';
 
-export const CATALOG_MEDIA_LIMITS = { pdfBytes: 20_000_000, imageBytes: 2_000_000, pages: 50, width: 1800, height: 2600 } as const;
+export const CATALOG_MEDIA_LIMITS = { pdfBytes: 100_000_000, imageBytes: 2_000_000, pages: 20_000, width: 1800, height: 2600 } as const;
 const PRIVATE_FOLDER = 'supplier-catalog-media';
 export interface CatalogImage { uri: string; name: string; width: number; height: number; fingerprint: string }
 const generatedName = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(?:pdf|jpg)$/i;
@@ -46,49 +45,45 @@ export async function selectCatalogPdf(signal?: AbortSignal, attachment?: Docume
   let asset = attachment;
   if (!asset) {
     const picked = await DocumentPicker.getDocumentAsync({ type: ['application/pdf', 'application/octet-stream'],
-      copyToCacheDirectory: Platform.OS !== 'android', multiple: false });
+      copyToCacheDirectory: true, multiple: false });
     if (picked.canceled) { cancelled(signal); return null; }
     asset = picked.assets[0];
   }
   let destination: File | null = null;
-  let reader: ReturnType<File['open']> | null = null, writer: ReturnType<File['open']> | null = null;
+  let reader: ReturnType<File['open']> | null = null;
   try {
     cancelled(signal);
     if (!asset || !/\.pdf$/i.test(asset.name) || asset.mimeType && !['application/pdf', 'application/octet-stream'].includes(asset.mimeType.toLowerCase().split(';')[0])) {
       throw new Error('Selecciona un documento PDF.');
     }
-    if ((asset.size ?? 0) > CATALOG_MEDIA_LIMITS.pdfBytes) throw new Error('El PDF supera 20 MB. Divide el catálogo antes de importarlo.');
+    if ((asset.size ?? 0) > CATALOG_MEDIA_LIMITS.pdfBytes) throw new Error('El PDF supera 100 MB. Elige una copia de menor tamaño.');
     const source = new File(asset.uri);
     destination = output('pdf');
-    if (source.size > CATALOG_MEDIA_LIMITS.pdfBytes) throw new Error('El PDF supera 20 MB. Divide el catálogo antes de importarlo.');
-    reader = source.open(FileMode.ReadOnly); destination.create(); writer = destination.open(FileMode.WriteOnly);
-    let total = 0;
-    while (true) {
-      cancelled(signal);
-      const bytes = reader.readBytes(256 * 1024);
-      if (!bytes.length) break;
-      if (!total) {
-        const header = Array.from(bytes.subarray(0, 1024), byte => String.fromCharCode(byte)).join('');
-        if (!/%PDF-\d\.\d/.test(header)) throw new Error('El archivo elegido no contiene un PDF válido.');
-      }
-      total += bytes.length;
-      if (total > CATALOG_MEDIA_LIMITS.pdfBytes) throw new Error('El PDF supera 20 MB. Divide el catálogo antes de importarlo.');
-      writer.writeBytes(bytes);
-      await new Promise<void>(resolve => setTimeout(resolve, 0));
-    }
-    if (!total) throw new Error('El PDF está vacío.');
+    if (source.size > CATALOG_MEDIA_LIMITS.pdfBytes) throw new Error('El PDF supera 100 MB. Elige una copia de menor tamaño.');
+    // The picker supplies a readable cache copy. Native copy avoids seeking on
+    // Android provider descriptors, including cloud/Downloads content URIs.
+    await source.copy(destination);
     cancelled(signal);
-    const fingerprint = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, await destination.base64());
+    const size = destination.size;
+    if (!size) throw new Error('El PDF está vacío.');
+    if (size > CATALOG_MEDIA_LIMITS.pdfBytes) throw new Error('El PDF supera 100 MB. Elige una copia de menor tamaño.');
+    reader = destination.open(FileMode.ReadOnly);
+    const header = Array.from(reader.readBytes(Math.min(1024, size)), byte => String.fromCharCode(byte)).join('');
+    reader.close(); reader = null;
+    if (!/%PDF-\d\.\d/.test(header)) throw new Error('El archivo elegido no contiene un PDF válido.');
+    // md5 is computed by the native file system; only the small digest crosses
+    // into JS. It is used for duplicate detection, never authentication.
+    const digest = destination.md5;
+    const fingerprint = digest ? await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, digest + ':' + size) : undefined;
     cancelled(signal);
     return { uri: destination.uri, name: asset.name.slice(0, 180), fingerprint };
   } catch (cause) {
     if (destination) removeCatalogMedia(destination.uri);
-    if (cause instanceof Error) throw cause;
+    if (cause instanceof Error && !/descriptor|file handle|readBytes/i.test(cause.message)) throw cause;
     throw new Error('No se pudo guardar una copia del PDF en este teléfono. Selecciónalo de nuevo.');
   } finally {
     try { reader?.close(); } catch { /* Ensure both handles close independently. */ }
-    try { writer?.close(); } catch { /* Ensure both handles close independently. */ }
-    if (Platform.OS !== 'android' && asset) removeTemporary(asset.uri);
+    if (asset && !attachment) removeTemporary(asset.uri);
   }
 }
 
@@ -108,7 +103,7 @@ async function optimizeImage(photo: ImagePicker.ImagePickerAsset, signal?: Abort
   if (!Number.isFinite(photo.width) || !Number.isFinite(photo.height) || photo.width <= 0 || photo.height <= 0 || photo.width * photo.height > 80_000_000) {
     throw new Error('La imagen tiene un tamaño no compatible. Elige una foto de menor resolución.');
   }
-  if ((photo.fileSize ?? 0) > CATALOG_MEDIA_LIMITS.pdfBytes) throw new Error('La imagen supera 20 MB. Elige una versión más pequeña.');
+  if ((photo.fileSize ?? 0) > 20_000_000) throw new Error('La imagen supera 20 MB. Elige una versión más pequeña.');
   const context = ImageManipulator.manipulate(photo.uri);
   let savedUri: string | null = null;
   try {
@@ -150,11 +145,11 @@ export async function selectCatalogImages(source: 'camera' | 'library', signal?:
   const result = source === 'camera'
     ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], allowsEditing: false, quality: 1 })
     : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], allowsEditing: false, allowsMultipleSelection: true,
-      orderedSelection: true, selectionLimit: CATALOG_MEDIA_LIMITS.pages, quality: 1 });
+      orderedSelection: true, selectionLimit: 50, quality: 1 });
   cancelled(signal);
   if (result.canceled) return [];
   if (!result.assets?.length) throw new Error('No se encontró ninguna imagen seleccionada.');
-  if (result.assets.length > CATALOG_MEDIA_LIMITS.pages) throw new Error('Selecciona hasta 50 imágenes por catálogo.');
+  if (result.assets.length > 50) throw new Error('Selecciona hasta 50 imágenes por selección.');
   const outputImages: CatalogImage[] = [];
   try {
     for (const photo of result.assets) {
