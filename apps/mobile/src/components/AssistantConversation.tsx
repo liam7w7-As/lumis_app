@@ -33,6 +33,9 @@ import { AssistantImportReader, type AssistantImportLocalFile } from '../assista
 import { AssistantImportReview } from '../assistantImport/AssistantImportReview';
 import { selectCatalogPdf } from '../supplierCatalog/scan/media';
 import { useVoiceDictation } from '../../../recepcion/src/lib/useVoiceDictation';
+import { feedback } from '../lib/feedback';
+import { AssistantImportActivity } from '../assistantImport/AssistantImportActivity';
+import { importFailureNotice, importProblem, type ImportActivity, type ImportNotice, type ImportReadingFailure, type ImportReadingProgress } from '../assistantImport/status';
 
 export type AssistantPhoto = { base64: string; scanId: string };
 export type AssistantAttachment = { kind: 'photo'; photo: AssistantPhoto }
@@ -98,6 +101,11 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
   const [importReview, setImportReview] = useState<ImportReview | null>(null);
   const [importReading, setImportReading] = useState<{ file: AssistantImportLocalFile; run: string } | null>(null);
   const [importProgress, setImportProgress] = useState('');
+  const [importActivity, setImportActivity] = useState<ImportActivity | null>(null);
+  const [importMinimized, setImportMinimized] = useState(false);
+  const [importStats, setImportStats] = useState<ImportReadingProgress | null>(null);
+  const [importNotice, setImportNotice] = useState<(ImportNotice & { id: string | null }) | null>(null);
+  const [importSaveUncertain, setImportSaveUncertain] = useState<string | null>(null);
   const latestHistory = useRef(history);
   useEffect(() => { latestHistory.current = history; }, [history]);
   const voice = useVoiceDictation({ active: visible && !showHistory && !busy && !importReading, scope: historyScope + ':' + (history?.activeId ?? 'new'), online,
@@ -108,9 +116,14 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
   const scroll = useRef<ScrollView>(null);
   useEffect(() => () => operation.current?.abort(), []);
   useEffect(() => {
-    const subscription = AppState.addEventListener('change', state => { if (state === 'background') setImportReading(null); });
+    const subscription = AppState.addEventListener('change', state => {
+      if (state !== 'background' || !importReading) return;
+      setImportReading(null); setImportActivity(null); setImportMinimized(false); setImportProgress('Lectura en pausa.');
+      setImportNotice({ id: importReading.file.id, kind: 'info', title: 'La lectura está en pausa',
+        message: 'Se pausó al cambiar de aplicación. El avance confirmado se conserva. Pulsa «Continuar lectura» para seguir.' });
+    });
     return () => subscription.remove();
-  }, []);
+  }, [importReading]);
   useEffect(() => {
     if (!visible || history || loadFailed) return;
     let current = true;
@@ -163,8 +176,13 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
     if (!visible || !activeImportId) return;
     const controller = new AbortController();
     void requestOnline<ImportReview>('/api/assistant/imports/' + activeImportId, { token, signal: controller.signal })
-      .then(({ data }) => { if (!controller.signal.aborted) setImportReview(data); })
-      .catch(problem => { if (!controller.signal.aborted) setError(problem instanceof Error ? problem.message : 'No se pudo recuperar la lectura.'); });
+      .then(({ data }) => { if (!controller.signal.aborted) { setImportReview(data); if (data.saved) setImportSaveUncertain(null); } })
+      .catch(problem => {
+        if (controller.signal.aborted) return;
+        const notice = importFailureNotice(problem, 'checking');
+        setImportNotice({ id: activeImportId, ...notice });
+        feedback[notice.kind](notice.title, notice.message);
+      });
     return () => controller.abort();
   }, [visible, activeImportId, token]);
   const pendingBusiness = activeThread?.pendingBusiness;
@@ -182,6 +200,7 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
     if (id !== null && id === history.activeId) return;
     Keyboard.dismiss();
     setImportReading(null); setImportReview(null); setImportProgress('');
+    setImportActivity(null); setImportStats(null); setImportNotice(null); setImportSaveUncertain(null); setImportMinimized(false);
     setDraft('');
     setReply(null);
     setBusiness(null);
@@ -198,7 +217,7 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
     persist({ ...history, activeId: id });
   };
 
-  const run = async (label: string, task: (signal: AbortSignal) => Promise<void>) => {
+  const run = async (label: string, task: (signal: AbortSignal) => Promise<void>, onFailure?: (problem: unknown) => void) => {
     if (operation.current) return;
     const controller = new AbortController();
     operation.current = controller;
@@ -210,7 +229,10 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
       if (problem instanceof ApiError && problem.status === 409 && activeImportId) {
         try { await reloadImport(activeImportId, controller.signal); } catch { /* Retain the original conflict message. */ }
       }
-      if (problem instanceof ApiError && (problem.status === 401 || problem.code === 'ASSISTANT_DISABLED')) onRevoke();
+      if (problem instanceof ApiError && (problem.status === 401 || problem.code === 'ASSISTANT_DISABLED')) {
+        setImportActivity(null); setImportReading(null); onRevoke();
+      }
+      else if (onFailure) onFailure(problem);
       else setError(problem instanceof Error ? problem.message : 'No se pudo completar la solicitud.');
     } finally {
       if (operation.current === controller) operation.current = null;
@@ -219,13 +241,46 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
   };
 
   const reloadImport = async (id: string, signal: AbortSignal, page = 1) => {
-    const { data } = await requestOnline<ImportReview>('/api/assistant/imports/' + id + '?page=' + page, { token, signal });
+    const { data } = await requestOnline<ImportReview>('/api/assistant/imports/' + id + '?page=' + page, { token, signal, timeoutMs: 15000 });
     if (!signal.aborted) setImportReview(data);
     return data;
   };
+  const showImportProblem = (problem: unknown, stage: 'preparing' | 'reading' | 'checking' | 'saving', stats = importStats ?? undefined, uncertain = false) => {
+    const notice = importFailureNotice(problem, stage, stats, uncertain);
+    setImportActivity(null); setImportMinimized(false); setError('');
+    setImportNotice({ id: stage === 'preparing' ? null : activeImportId ?? null, ...notice });
+    setImportProgress(stage === 'reading' ? 'Lectura interrumpida.' : '');
+    feedback[notice.kind](notice.title, notice.message);
+  };
+  const pauseImport = (message = 'Pausaste la lectura. El avance confirmado se conserva. Puedes continuar cuando quieras.') => {
+    setImportReading(null); setImportActivity(null); setImportMinimized(false); setImportProgress('Lectura en pausa.');
+    setImportNotice({ id: activeImportId ?? null, kind: 'info', title: 'Lectura en pausa', message });
+  };
+  const refreshImportReview = () => {
+    if (!activeImportId) return;
+    setImportMinimized(false);
+    setImportActivity({ id: activeImportId, fileName: activeImport?.sourceName ?? 'Archivo importado', stage: 'checking', message: 'Recuperando los resultados del servidor…' });
+    void run('Actualizando revisión…', async signal => {
+      const reviewed = await reloadImport(activeImportId, signal);
+      if (signal.aborted) return;
+      setImportActivity(null); setImportNotice(null);
+      if (reviewed.saved) setImportSaveUncertain(null);
+    }, problem => showImportProblem(problem, 'checking'));
+  };
+  const updateImportStatus = (progress: ImportReadingProgress) => {
+    setImportStats(progress);
+    const page = progress.unit === 'batches' ? 'bloque' : 'página';
+    const message = progress.stage === 'opening' ? 'Abriendo el archivo para comenzar la lectura…'
+      : progress.stage === 'uploading' ? `Recibiendo los productos de esta ${page === 'página' ? 'página' : 'parte'}…`
+      : progress.stage === 'checking' || progress.stage === 'complete' ? 'La lectura terminó. Estamos preparando los resultados…'
+      : progress.page ? `Leyendo ${page} ${progress.page}${progress.pageCount ? ' de ' + progress.pageCount : ''}…` : 'Preparando la siguiente parte…';
+    setImportProgress(message);
+    setImportActivity(current => current ? { ...current, stage: progress.stage === 'checking' || progress.stage === 'complete' ? 'checking' : 'reading', message, progress } : current);
+  };
   const beginFileImport = (mode: 'catalog' | 'purchase', selectedAsset?: DocumentPicker.DocumentPickerAsset) => {
     if (!fileImports || !history || busy || importReading) return;
-    Keyboard.dismiss(); setShowPicker(false); setShowHistory(false);
+    Keyboard.dismiss(); voice.cancel(); setShowPicker(false); setShowHistory(false);
+    let createdDraft = false;
     void run('Abriendo archivo…', async signal => {
       let asset = selectedAsset;
       if (!asset) {
@@ -234,6 +289,8 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
         asset = picked.assets[0];
       }
       if (!asset || !/\.(pdf|xlsx|csv|jpe?g|png|webp|heic|heif)$/i.test(asset.name)) throw Error('Elige un PDF, Excel (.xlsx), CSV o imagen.');
+      setImportStats(null); setImportNotice(null); setImportSaveUncertain(null); setImportMinimized(false);
+      setImportActivity({ id: null, fileName: asset.name, stage: 'preparing', message: 'Preparando una copia del archivo para analizarlo…' });
       const id = createSupplierCatalogId();
       if (/\.pdf$/i.test(asset.name)) {
         const saved = await selectCatalogPdf(signal, asset);
@@ -249,6 +306,7 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
       if (signal.aborted) return;
       const { data: created } = await requestOnline<AssistantImportDraft>('/api/assistant/imports', { method: 'POST', token, signal,
         body: { id, mode, sourceName: asset.name.slice(0, 255), currency } });
+      createdDraft = true;
       if (signal.aborted) return;
       const current = latestHistory.current!;
       const currentThread = current.threads.find(item => item.id === current.activeId);
@@ -264,44 +322,75 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
       if (signal.aborted) return;
       latestHistory.current = next; setHistory(next); setAttachment(null); setSentAttachment(null); setReply(null); setBusiness(null); setDraft('');
       setSelection([]); setInventorySelection([]); onThreadChange();
+      setImportActivity({ id, fileName: asset.name, stage: 'checking', message: 'Archivo preparado. Iniciando la lectura…' });
       const reviewed = await reloadImport(id, signal);
-      if (!signal.aborted && !reviewed.complete) { setImportProgress('Preparando lectura…'); setImportReading({ file: local, run: createSupplierCatalogId() }); }
-    });
+      if (!signal.aborted && !reviewed.complete) {
+        setImportProgress('Preparando lectura…'); setImportActivity({ id, fileName: asset.name, stage: 'reading', message: 'Abriendo el archivo para comenzar…' });
+        setImportReading({ file: local, run: createSupplierCatalogId() });
+      }
+    }, problem => showImportProblem(problem, createdDraft ? 'checking' : 'preparing'));
   };
-  const finishImportReading = (problem?: string) => {
+  const finishImportReading = (failure?: ImportReadingFailure | string, notes: string[] = []) => {
     setImportReading(null);
-    if (problem) setError(problem);
     if (!activeImportId) return;
+    if (failure) {
+      showImportProblem(typeof failure === 'string' ? failure : failure.cause, 'reading', typeof failure === 'string' ? importStats ?? undefined : failure.progress);
+      // Updating the counts must never erase the original reason for interruption.
+      void run('Recuperando el avance confirmado…', signal => reloadImport(activeImportId, signal).then(() => {}), () => {});
+      return;
+    }
+    setImportActivity(current => current ? { ...current, stage: 'checking', message: 'Lectura terminada. Preparando los resultados…' } : current);
     void run('Revisando lo leído…', async signal => {
       const reviewed = await reloadImport(activeImportId, signal);
-      if (signal.aborted || problem) return;
+      if (signal.aborted) return;
+      if (!reviewed.complete && !reviewed.saved) throw Error('No se pudo confirmar que la lectura terminó.');
+      setImportActivity(null); setImportMinimized(false);
+      setImportProgress(reviewed.total ? `Lectura completada · ${reviewed.total} productos para revisar.` : 'Lectura terminada sin productos identificados.');
+      setImportNotice(notes.length ? { id: reviewed.id, kind: 'info', title: 'Observaciones de la lectura', message: notes.slice(0, 3).join(' · ') } : null);
       const current = latestHistory.current;
       if (!current?.activeId) return;
       const thread = current.threads.find(item => item.id === current.activeId)!;
-      persist(updateAssistantThread(current, thread.id, [...thread.turns, { role: 'assistant', text:
-        `Lectura terminada: ${reviewed.total} productos y ${reviewed.photos} fotos. ` + (!reviewed.settings.destination
+      const message = !reviewed.total ? 'La lectura terminó, pero no identificamos productos. Puedes elegir otro archivo o una copia más legible.'
+        : `Lectura terminada: ${reviewed.total} productos y ${reviewed.photos} fotos. ` + (!reviewed.settings.destination
           ? '¿Los registramos en Artículos, Mi catálogo o Recepción?' : !reviewed.settings.supplierName && reviewed.settings.destination !== 'articles'
-            ? '¿Cuál es el proveedor?' : 'Revisa los datos. Puedes pedirme ajustes de precios, corregir filas o resolver repetidos aquí mismo.') }]));
-    });
+            ? '¿Cuál es el proveedor?' : 'Revisa los datos. Puedes pedirme ajustes de precios, corregir filas o resolver repetidos aquí mismo.');
+      persist(updateAssistantThread(current, thread.id, [...thread.turns, { role: 'assistant', text:
+        message }]));
+      if (reviewed.total) feedback.info('Lectura completada', `Encontramos ${reviewed.total} ${reviewed.total === 1 ? 'producto' : 'productos'} y ${reviewed.photos} fotos. ${notes.length ? 'Hay observaciones para revisar. ' : ''}Todavía no se guardaron en tus listados: revisa los datos en el chat y confirma cuando estén listos.`, [{ text: 'Revisar productos' }]);
+      else feedback.warning('Lectura terminada sin productos', 'No identificamos productos en este archivo. Revisa que sus páginas sean legibles o elige otro archivo. No se registró ningún producto.', [{ text: 'Volver al chat' }]);
+    }, problem => showImportProblem(problem, 'checking'));
   };
   const confirmImport = () => {
-    if (!activeImport?.ready || !history || !activeThread || busy || importReading) return;
+    if (!activeImport || (!activeImport.ready && importSaveUncertain !== activeImport.id) || !history || !activeThread || busy || importReading) return;
     const id = activeImport.id, operationId = activeThread.importOperationId ?? createSupplierCatalogId();
+    let accepted = false, attempted = false;
+    setImportMinimized(false); setImportNotice(null);
+    setImportActivity({ id, fileName: activeImport.sourceName, stage: 'saving', message: importSaveUncertain === id ? 'Verificando el resultado del mismo envío…' : 'Confirmando los productos y sus datos…' });
     void run('Guardando productos…', async signal => {
       const queued = { ...history, threads: history.threads.map(thread => thread.id === activeThread.id ? { ...thread, importOperationId: operationId } : thread) };
       await saveAssistantHistory(historyScope, queued);
       latestHistory.current = queued; setHistory(queued);
+      attempted = true;
       await requestOnline('/api/assistant/imports/' + id + '/confirm', { method: 'POST', token, signal, timeoutMs: 60000,
         body: { revision: activeImport.revision, operationId } });
+      accepted = true;
       if (signal.aborted) return;
       const reviewed = await reloadImport(id, signal);
       const saved = reviewed.saved;
-      if (signal.aborted || !saved) return;
+      if (signal.aborted) return;
+      if (!saved) throw Error('El servidor aún no confirmó el resultado del guardado.');
+      setImportActivity(null); setImportMinimized(false); setImportSaveUncertain(null); setImportNotice(null); setImportProgress('');
       const current = latestHistory.current!, thread = current.threads.find(item => item.id === activeThread.id)!;
       persist(updateAssistantThread(current, thread.id, [...thread.turns, { role: 'assistant', text:
         `Guardado confirmado: ${saved.created} productos nuevos, ${saved.updated} actualizados y ${saved.kept} conservados${saved.lots ? ', con ' + saved.lots + ' lotes recibidos' : ''}.` }], { taskStatus: 'completed' }));
       if (reviewed.settings.destination) onImportSaved?.(reviewed.settings.destination, saved.catalogId);
       void refreshAssistantRecords(token).catch(() => {});
+      feedback.success('Productos guardados', `${saved.created} nuevos, ${saved.updated} actualizados y ${saved.kept} conservados${saved.lots ? ', con ' + saved.lots + ' lotes recibidos' : ''}. El servidor confirmó el registro.`);
+    }, problem => {
+      const { status, code } = importProblem(problem);
+      const uncertain = attempted && (accepted || status === 0 || status === undefined || (status ?? 0) >= 500 || code === 'TIMEOUT' || code === 'NETWORK_ERROR');
+      setImportSaveUncertain(uncertain ? id : null);
+      showImportProblem(problem, 'saving', undefined, uncertain);
     });
   };
 
@@ -327,7 +416,7 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
   };
 
   const contextAttachment = attachment ?? (sentAttachment?.used ? null : sentAttachment?.value);
-  const canSend = !!history && !pendingBusiness && !importReading && !voice.listening && (!!draft.trim() || !!attachment);
+  const canSend = !!history && !pendingBusiness && !importReading && importSaveUncertain !== activeImportId && !voice.listening && (!!draft.trim() || !!attachment);
   const firstName = assistantFirstName(accountName);
   const showProductReview = (data: ProductReview) => {
     setProductReview(data);
@@ -552,10 +641,16 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
       setDraft('');
       if (result.data.fileImport && activeImport && !activeImport.saved) {
         setBusy('Actualizando la revisión…');
-        await requestOnline('/api/assistant/imports/' + activeImport.id, { method: 'PATCH', token, signal,
-          body: { revision: activeImport.revision, intent: result.data.fileImport } });
-        await reloadImport(activeImport.id, signal, activeImport.page);
-        if (result.data.exportPdf) setImportProgress('Después de confirmar el guardado podrás exportar el catálogo con el logo de tu empresa.');
+        try {
+          await requestOnline('/api/assistant/imports/' + activeImport.id, { method: 'PATCH', token, signal,
+            body: { revision: activeImport.revision, intent: result.data.fileImport } });
+          await reloadImport(activeImport.id, signal, activeImport.page);
+          if (!signal.aborted) { setImportNotice(null); setImportProgress(''); }
+        } catch (problem) {
+          if (signal.aborted) return;
+          if (problem instanceof ApiError && (problem.status === 401 || problem.code === 'ASSISTANT_DISABLED')) throw problem;
+          showImportProblem(problem, 'checking');
+        }
         return;
       }
       if (result.data.exportPdf && activeImport?.saved?.catalogId) onImportExport?.(activeImport.saved.catalogId);
@@ -598,11 +693,17 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
     setBusiness(null); setProductReview(null); setReply(null); setError('');
   };
 
-  const closeConversation = () => { setImportReading(null); voice.cancel(); onClose(); };
+  const closeConversation = () => {
+    if (importReading) pauseImport('Se pausó al cerrar el chat. El avance confirmado se conserva. Puedes continuar al volver.');
+    setImportActivity(null); voice.cancel(); onClose();
+  };
   const startCatalogImport = () => beginFileImport('catalog');
   const startPurchaseImport = () => beginFileImport('purchase');
-  return <AppModal visible={visible} onRequestClose={() => { if (!operation.current) closeConversation(); }}>
+  const currentActivity = importActivity && (importActivity.id === null || importActivity.id === activeImportId) ? importActivity : null;
+  const showActivity = !!currentActivity && !importMinimized && visible;
+  return <AppModal visible={visible} onRequestClose={() => { if (showActivity) setImportMinimized(true); else if (!operation.current) closeConversation(); }}>
     <KeyboardAvoidingView style={[styles.screen, { backgroundColor: colors.background, paddingTop: insets.top, paddingBottom: insets.bottom }]}
+      accessibilityElementsHidden={showActivity} importantForAccessibility={showActivity ? 'no-hide-descendants' : 'auto'}
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
       <View style={[styles.header, { borderColor: colors.border }]}>
         <View style={styles.row}>
@@ -800,17 +901,35 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
             onPress={() => businessTools.open(document)} />)}
         </View>}
         {activeImport && <AssistantImportReview review={activeImport} token={token} busy={!!busy} reading={!!importReading} progress={importProgress}
+          activity={currentActivity} notice={importNotice?.id === activeImportId ? importNotice : null} progressInfo={importStats}
+          saveUncertain={importSaveUncertain === activeImport.id} onShowProgress={() => setImportMinimized(false)} onRefresh={refreshImportReview}
+          onNewFile={() => beginFileImport(activeImport.mode)}
           onPage={page => { void run('Cargando productos…', signal => reloadImport(activeImport.id, signal, page).then(() => {})); }}
           onConfirm={confirmImport} onPrompt={text => setDraft(text)}
           onRead={() => {
-            if (activeThread?.importLocal?.id !== activeImport.id) { setError('Para continuar esta lectura necesitas el archivo original en este teléfono. Lo leído ya está conservado.'); return; }
+            if (activeThread?.importLocal?.id !== activeImport.id) {
+              feedback.info('Necesitas la copia del archivo', 'Lo leído se conserva. Para continuar con las páginas restantes, abre esta lectura en el teléfono donde elegiste el archivo original.'); return;
+            }
             const file = activeThread.importLocal;
+            setImportMinimized(false); setImportNotice(null);
+            setImportActivity({ id: activeImport.id, fileName: activeImport.sourceName, stage: 'checking', message: 'Recuperando el avance antes de continuar…' });
             void run('Recuperando progreso…', async signal => {
               const reviewed = await reloadImport(activeImport.id, signal);
-              if (!signal.aborted && !reviewed.complete) { setImportProgress('Retomando lectura…'); setImportReading({ file, run: createSupplierCatalogId() }); }
-            });
-          }} onPause={() => { setImportReading(null); setImportProgress('Lectura pausada. Puedes continuar o pedir terminar con lo leído.'); }}
+              if (signal.aborted) return;
+              if (!reviewed.complete) {
+                setImportProgress('Retomando lectura…'); setImportActivity({ id: activeImport.id, fileName: activeImport.sourceName, stage: 'reading', message: 'Retomando desde el último avance confirmado…' });
+                setImportReading({ file, run: createSupplierCatalogId() });
+              } else { setImportActivity(null); feedback.info('La lectura ya terminó', 'Recuperamos el resultado del archivo. Puedes revisar los productos en el chat.'); }
+            }, problem => showImportProblem(problem, 'checking'));
+          }} onPause={() => pauseImport()}
           onExport={onImportExport && activeImport.saved?.catalogId ? () => onImportExport(activeImport.saved!.catalogId!) : undefined} />}
+        {activeImportId && !activeImport && !busy && <View style={[styles.action, { borderColor: colors.border }]}>
+          <Text style={[styles.label, { color: colors.text }]}>{importNotice?.id === activeImportId ? importNotice.title : 'Recuperando la revisión…'}</Text>
+          {importNotice?.id === activeImportId ? <>
+            <Text style={[styles.message, { color: colors.muted }]}>{importNotice.message}</Text>
+            <PrimaryButton title="Actualizar revisión" onPress={refreshImportReview} />
+          </> : <ActivityIndicator color={colors.primary} accessibilityLabel="Recuperando revisión del archivo" />}
+        </View>}
         {children}
         {busy === 'Pensando…' && <View style={[styles.bubble, styles.mine, { backgroundColor: colors.primary }]}>
           <Text style={[styles.message, { color: colors.onPrimary }]}>{draft.trim() || (attachment ? attachmentLabel(attachment) : '')}</Text>
@@ -847,10 +966,10 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
             <Ionicons name="attach-outline" size={26} color={colors.primary} />
           </Pressable>
           <TextInput accessibilityLabel="Mensaje al asistente" placeholder="Escribe un mensaje" placeholderTextColor={colors.muted}
-            multiline maxLength={1000} editable={!busy && !importReading && !!history && !pendingBusiness} value={draft} onChangeText={text => { voice.cancel(); setDraft(text); }}
+            multiline maxLength={1000} editable={!busy && !importReading && importSaveUncertain !== activeImportId && !!history && !pendingBusiness} value={draft} onChangeText={text => { voice.cancel(); setDraft(text); }}
             style={[styles.input, { backgroundColor: colors.background, color: colors.text }]} />
           <Pressable accessibilityRole="button" accessibilityLabel={voice.listening ? 'Terminar dictado del mensaje' : 'Dictar mensaje'}
-            disabled={!!busy || !!importReading || !!pendingBusiness || !history || voice.processing || !voice.available} style={styles.icon}
+            disabled={!!busy || !!importReading || importSaveUncertain === activeImportId || !!pendingBusiness || !history || voice.processing || !voice.available} style={styles.icon}
             onPress={() => { Keyboard.dismiss(); void voice.dictate({ id: 'chat', maxLength: 1000, onResult: text => setDraft(previous => [previous.trim(), text].filter(Boolean).join(' ').slice(0, 1000)) }); }}>
             <Ionicons name={voice.listening ? 'stop-circle-outline' : 'mic-outline'} size={23} color={voice.listening ? colors.error : colors.primary} />
           </Pressable>
@@ -862,8 +981,11 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
       </View>
       </View>
     </KeyboardAvoidingView>
+    {showActivity && currentActivity && <AssistantImportActivity activity={currentActivity} onMinimize={() => setImportMinimized(true)}
+      onPause={importReading ? () => pauseImport() : undefined} />}
     {visible && importReading && activeImport && <AssistantImportReader key={importReading.run} token={token} local={importReading.file} review={activeImport}
-      onProgress={setImportProgress} onFinished={() => finishImportReading()} onError={problem => finishImportReading(problem)} />}
+      onProgress={setImportProgress} onStatus={updateImportStatus} onFinished={notes => finishImportReading(undefined, notes)}
+      onInterrupted={failure => finishImportReading(failure)} onError={problem => finishImportReading(problem)} />}
     {previewPdf && businessTools && <AssistantPdfPreview key={previewPdf.uri} pdf={previewPdf} onClose={() => setPreviewPdf(null)}
       onShare={() => businessTools.share(previewPdf)} />}
   </AppModal>;

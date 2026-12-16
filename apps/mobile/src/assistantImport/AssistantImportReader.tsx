@@ -8,6 +8,7 @@ import { parseAssistantSpreadsheet } from '../lib/assistantImportFile';
 import { SupplierCatalogPdfRenderer } from '../supplierCatalog/scan/SupplierCatalogPdfRenderer';
 import { persistCatalogPage, removeCatalogMedia } from '../supplierCatalog/scan/media';
 import { bytesThumbnail, imageJpeg, importRowId } from './media';
+import type { ImportReadingFailure, ImportReadingProgress } from './status';
 
 export type AssistantImportLocalFile = { id: string; asset: DocumentPickerAsset };
 type ImportRow = { name: string; sku: string; description: string; unit: string; brand: string; origin: string;
@@ -17,17 +18,23 @@ const createLifecycle = (review: AssistantImportReview) => ({ controller: new Ab
 type Lifecycle = ReturnType<typeof createLifecycle>;
 
 /** Reads one bounded page/chunk at a time. No original file or base64 image enters model chat history. */
-export function AssistantImportReader({ token, local, review, onProgress, onFinished, onError }: {
+export function AssistantImportReader({ token, local, review, onProgress, onFinished, onError, onStatus, onInterrupted }: {
   token: string; local: AssistantImportLocalFile; review: AssistantImportReview;
-  onProgress(message: string): void; onFinished(): void; onError(message: string): void;
+  onProgress(message: string): void; onFinished(warnings?: string[]): void; onError(message: string): void;
+  onStatus?(progress: ImportReadingProgress): void; onInterrupted?(failure: ImportReadingFailure): void;
 }) {
   const [pdf, setPdf] = useState<{ id: string; uri: string; name: string } | null>(null);
   const [page, setPage] = useState<number | null>(null);
   const lifecycle = useRef(createLifecycle(review));
-  const callbacks = useRef({ onProgress, onFinished, onError });
-  useEffect(()=>{callbacks.current = { onProgress, onFinished, onError };},[onProgress,onFinished,onError]);
+  const callbacks = useRef({ onProgress, onFinished, onError, onStatus, onInterrupted });
+  useEffect(()=>{callbacks.current = { onProgress, onFinished, onError, onStatus, onInterrupted };},[onProgress,onFinished,onError,onStatus,onInterrupted]);
   const path = '/api/assistant/imports/' + local.id;
   const active = (state: Lifecycle) => state === lifecycle.current && !state.controller.signal.aborted && !state.done;
+  const snapshot = (state: Lifecycle, stage: ImportReadingProgress['stage']): ImportReadingProgress => ({
+    stage, page: state.pageCount && state.nextPage <= state.pageCount ? state.nextPage : null, pageCount: state.pageCount || null,
+    completedPages: Math.max(0, state.nextPage - 1), total: state.total, unit: /\.(xlsx|csv)$/i.test(local.asset.name) ? 'batches' : 'pages',
+  });
+  const report = (state: Lifecycle, stage: ImportReadingProgress['stage']) => { if (active(state)) callbacks.current.onStatus?.(snapshot(state, stage)); };
   const warnings = (state: Lifecycle, values: string[]) => {
     for (const warning of values) if (!state.warnings.includes(warning) && state.warnings.length < 20) state.warnings.push(warning);
   };
@@ -36,6 +43,7 @@ export function AssistantImportReader({ token, local, review, onProgress, onFini
     if (!active(state)) return;
     await requestOnline(path + '/progress', { method: 'POST', token, signal: state.controller.signal, body: { nextPage, complete, partial: false } });
     if (active(state)) state.nextPage = Math.max(state.nextPage, nextPage);
+    report(state, complete ? 'checking' : 'reading');
   };
   const append = async (state: Lifecycle, rows: ImportRow[], sourcePage: number, meta?: SupplierCatalogScanResult['scan']) => {
     // The server counts only new row UUIDs. A partially uploaded page must be
@@ -49,24 +57,28 @@ export function AssistantImportReader({ token, local, review, onProgress, onFini
           ...(meta?.currency ? { currency: meta.currency } : {}), ...(meta?.documentDate ? { receivedOn: meta.documentDate } : {}) } });
       if (!active(state)) return;
       state.total = response.data.total;
+      report(state, 'uploading');
     }
   };
   const fail = (state: Lifecycle, problem: unknown) => {
     if (!active(state)) return;
     state.controller.abort(); setPdf(null); setPage(null);
     const message = problem instanceof Error ? problem.message : String(problem);
-    callbacks.current.onError(message + (state.warnings.length ? ' ' + warningSummary(state) : ''));
+    if (callbacks.current.onInterrupted) callbacks.current.onInterrupted({ cause: problem, progress: snapshot(state, 'reading') });
+    else callbacks.current.onError(message + (state.warnings.length ? ' ' + warningSummary(state) : ''));
   };
   const finished = async (state: Lifecycle, nextPage: number) => {
     if (!active(state) || state.finishing) return;
     state.finishing = true;
     try {
+      report(state, 'checking');
       await progress(state, nextPage, true);
       if (!active(state)) return;
       if (state.warnings.length) callbacks.current.onProgress(warningSummary(state));
       else callbacks.current.onProgress(`Lectura completa · ${state.total} productos para revisar.`);
+      report(state, 'complete');
       state.done = true;
-      setPdf(null); setPage(null); callbacks.current.onFinished();
+      setPdf(null); setPage(null); callbacks.current.onFinished([...state.warnings]);
     } finally { state.finishing = false; }
   };
   const readImage = async (result: { page: number; base64: string; width: number; height: number }, state = lifecycle.current) => {
@@ -77,6 +89,7 @@ export function AssistantImportReader({ token, local, review, onProgress, onFini
     try {
       if (++state.pagesRead > 500) throw Error('Se leyeron 500 páginas útiles en esta tanda. Puedes continuar la lectura o terminar con lo leído.');
       callbacks.current.onProgress(`Leyendo página ${result.page}${state.pageCount ? ' de ' + state.pageCount : ''}… · ${state.total} productos`);
+      report(state, 'reading');
       const { data } = await requestOnline<SupplierCatalogScanResult>('/api/assistant/import-scan', {
         method: 'POST', token, signal, timeoutMs: 90000, body: { scanId: importRowId(local.id, result.page, 65535), base64: result.base64, catalogId: null },
       });
@@ -112,6 +125,7 @@ export function AssistantImportReader({ token, local, review, onProgress, onFini
     lifecycle.current = state;
     const start = async () => {
       try {
+        report(state, 'opening');
         if (/\.pdf$/i.test(local.asset.name)) {
           setPdf({ id: local.id, uri: local.asset.uri, name: local.asset.name }); return;
         }
@@ -121,6 +135,8 @@ export function AssistantImportReader({ token, local, review, onProgress, onFini
           const bytes = await file.bytes();
           if (!active(state)) return;
           const parsed = parseAssistantSpreadsheet(bytes, local.asset.name);
+          state.pageCount = Math.ceil(parsed.rows.length / 20);
+          report(state, 'reading');
           warnings(state, parsed.warnings);
           for (let offset = 0; offset < parsed.rows.length; offset += 20) {
             if (!active(state)) return;
@@ -160,6 +176,7 @@ export function AssistantImportReader({ token, local, review, onProgress, onFini
     if (!active(state) || state.busy || state.finishing) return;
     if (!Number.isInteger(count) || count < 1 || count > 20000) { fail(state, Error('El documento admite entre 1 y 20000 páginas.')); return; }
     state.pageCount = count;
+    report(state, 'reading');
     if (state.nextPage > count) void finished(state, count + 1).catch(problem => fail(state, problem));
     else setPage(state.nextPage);
   }} onPage={result => { void readImage(result); }} onSkipped={({ from, through }) => {

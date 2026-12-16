@@ -10,6 +10,7 @@ import type { AssistantBusinessTools } from '../../apps/mobile/src/components/As
 import { sampleProductSheet } from './productSheetFixtures';
 import * as workflowTools from '../../apps/mobile/src/lib/assistantWorkflow';
 import * as inventoryContracts from '../../apps/api/src/contracts/assistantInventory';
+import * as importStatus from '../../apps/mobile/src/assistantImport/status';
 
 test('el asistente envía fotos y recupera el historial por cuenta con contexto corto', async t => {
   class TestApiError extends Error {
@@ -21,6 +22,8 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
   let fileImports = false, pickedFiles = 0, importWrites = 0;
   let importResponse: any;
   let voiceTarget: { onResult(text: string): void } | undefined;
+  const notices: { kind: string; title: string; message: string }[] = [];
+  let loseConfirmation = false;
   let chatOverride: any;
   let cursor = 0;
   let scope = 'company-1:user-1';
@@ -58,6 +61,10 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
     '../supplierCatalog/scan/media': { selectCatalogPdf: async () => ({ uri: 'file:///private.pdf', name: 'Proveedor.pdf' }) },
     '../assistantImport/AssistantImportReader': { AssistantImportReader: 'AssistantImportReader' },
     '../assistantImport/AssistantImportReview': { AssistantImportReview: 'AssistantImportReview' },
+    '../assistantImport/AssistantImportActivity': { AssistantImportActivity: 'AssistantImportActivity' },
+    '../assistantImport/status': importStatus,
+    '../lib/feedback': { feedback: Object.fromEntries(['info', 'warning', 'error', 'success'].map(kind => [kind,
+      (title: string, message: string) => { notices.push({ kind, title, message }); }])) },
     '../../../recepcion/src/lib/useVoiceDictation': { useVoiceDictation: () => ({ available: true, listening: null, processing: false,
       message: null, cancel() {}, dismissMessage() {}, dictate: async (target: typeof voiceTarget) => { voiceTarget = target; } }) },
     '../../../recepcion/src/lib/catalogPhoto': { pickCatalogPhoto: async () => photo },
@@ -70,7 +77,10 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
       requests.push(JSON.parse(JSON.stringify(options.body ?? {})));
       if (path === '/api/assistant/imports') { importResponse.id = options.body.id; return { data: importResponse }; }
       if (path.includes('/api/assistant/imports/')) {
-        if (path.endsWith('/confirm')) { importWrites++; importResponse = { ...importResponse, saved: { operationId: options.body.operationId, created: 1, updated: 0, kept: 0, lots: 1, catalogId: null } }; }
+        if (path.endsWith('/confirm')) {
+          if (!importResponse.saved) { importWrites++; importResponse = { ...importResponse, saved: { operationId: options.body.operationId, created: 1, updated: 0, kept: 0, lots: 1, catalogId: null } }; }
+          if (loseConfirmation) { loseConfirmation = false; throw new TestApiError(0, 'La solicitud tardó demasiado.', 'TIMEOUT'); }
+        }
         if (options.method === 'PATCH') importResponse = { ...importResponse, revision: importResponse.revision + 1, settings: { ...importResponse.settings, ...options.body.intent.settings } };
         return { data: importResponse };
       }
@@ -551,4 +561,43 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
   await settle(); await settle();
   assert.equal(importWrites, 1);
   assert.match(JSON.stringify(render()), /Guardado confirmado/);
+  assert.equal(notices.at(-1)?.title, 'Productos guardados');
+
+  newChat();
+  importResponse = { ...importResponse, id: '', complete: false, total: 0, photos: 0, saved: null, ready: false, nextPage: 1,
+    settings: { ...importResponse.settings, destination: null, supplierName: '' } };
+  find('Compras: subir archivo').props.onPress(); await settle(); await settle();
+  const reader = () => nodes(render()).find(node => node.type === 'AssistantImportReader')!.props;
+  reader().onStatus({ stage: 'reading', page: 2, pageCount: 15, completedPages: 1, total: 0 });
+  assert.ok(nodes(render()).some(node => node.type === 'AssistantImportActivity'));
+  nodes(render()).find(node => node.type === 'AssistantImportActivity')!.props.onMinimize();
+  assert.ok(nodes(render()).some(node => node.type === 'AssistantImportReader'), 'Minimizar el indicador no cancela el lector.');
+  assert.ok(!nodes(render()).some(node => node.type === 'AssistantImportActivity'));
+  reader().onInterrupted({ cause: new TestApiError(0, 'La solicitud tardó demasiado.', 'TIMEOUT'),
+    progress: { stage: 'reading', page: 2, pageCount: 15, completedPages: 1, total: 0 } });
+  await settle(); await settle();
+  const interrupted = nodes(render()).find(node => node.type === 'AssistantImportReview')!.props;
+  assert.match(interrupted.notice.message, /página 2/);
+  assert.match(interrupted.notice.title, /tardando/);
+  assert.equal(interrupted.progress, 'Lectura interrumpida.');
+  assert.equal(notices.at(-1)?.title, interrupted.notice.title, 'Recuperar el avance no borra la causa de la interrupción.');
+  assert.ok(!nodes(render()).some(node => node.type === 'AssistantImportActivity'));
+  interrupted.onRead(); await settle(); await settle();
+  importResponse = { ...importResponse, complete: true, total: 1, included: 1, ready: true, settings: { ...importResponse.settings, destination: 'reception', supplierName: 'Proveedor X' } };
+  reader().onFinished(); await settle(); await settle();
+  assert.equal(notices.at(-1)?.title, 'Lectura completada');
+  assert.match(notices.at(-1)!.message, /Todavía no se guardaron/);
+  const writesBefore = importWrites, successesBefore = notices.filter(notice => notice.kind === 'success').length;
+  loseConfirmation = true;
+  nodes(render()).find(node => node.type === 'AssistantImportReview')!.props.onConfirm(); await settle(); await settle();
+  assert.equal(importWrites, writesBefore + 1);
+  const uncertain = nodes(render()).find(node => node.type === 'AssistantImportReview')!.props;
+  assert.equal(uncertain.saveUncertain, true); assert.equal(notices.at(-1)?.title, 'Falta confirmar el guardado');
+  assert.equal(notices.filter(notice => notice.kind === 'success').length, successesBefore, 'No se informa éxito con una respuesta incierta.');
+  assert.equal(find('Enviar mensaje').props.disabled, true);
+  uncertain.onConfirm(); await settle(); await settle();
+  assert.equal(importWrites, writesBefore + 1, 'Verificar el envío incierto no crea otro registro.');
+  assert.equal(notices.at(-1)?.title, 'Productos guardados');
+  const attempts = requests.filter(body => body.operationId);
+  assert.equal(attempts.at(-1).operationId, attempts.at(-2).operationId);
 });

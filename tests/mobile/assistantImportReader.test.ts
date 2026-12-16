@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
+import * as importStatus from '../../apps/mobile/src/assistantImport/status';
 
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
 async function drain() { for(let index=0;index<8;index++)await tick(); }
@@ -49,9 +50,10 @@ test('la cancelación durante el guardado libera recursos y elimina únicamente 
   assert.equal(app.releases(),2);assert.equal(app.deleted.length,1);assert.ok(app.deleted[0].startsWith('file:///rendered-'));assert.ok(app.files.has('file:///source.png'));
 });
 
-function worker(options:{total?:number;name?:string;rows?:number}={}) {
+function worker(options:{total?:number;name?:string;rows?:number;structured?:boolean}={}) {
   let cursor=0,tree:any,finished=0,bytesReads=0;
   const hooks:any[]=[],pending:(()=>void)[]=[],calls:{path:string;options:any}[]=[],errors:string[]=[],messages:string[]=[],ids=new Set<string>();
+  const statuses: importStatus.ImportReadingProgress[] = [], failures: importStatus.ImportReadingFailure[] = [];
   const sourceRows=Array.from({length:options.rows??1},(_,index)=>({name:'Producto '+(index+1),sku:'',description:'',unit:'Unidad',brand:'',origin:'',supplierPrice:1,salePrice:2,quantity:1}));
   const actualMedia=media().api;
   if(options.total)for(let index=0;index<90;index++)ids.add(actualMedia.importRowId(draftId,1,index+1));
@@ -71,10 +73,12 @@ function worker(options:{total?:number;name?:string;rows?:number}={}) {
     './media':{importRowId:actualMedia.importRowId,bytesThumbnail:async()=>'/9j/2Q==',imageJpeg:async()=>{if(cropFails)throw Error('crop failed');return {base64:'/9j/2Q==',width:100,height:100};}},
   });
   const props={token:'test-token',local:{id:draftId,asset:{uri:'file:///file',name:options.name??'Lista.pdf'}},review:{total:options.total??0,nextPage:1},
-    onFinished:()=>{finished++;},onError:(value:string)=>errors.push(value),onProgress:(value:string)=>messages.push(value)};
+    onFinished:()=>{finished++;},onError:(value:string)=>errors.push(value),onProgress:(value:string)=>messages.push(value),
+    onStatus:(value:importStatus.ImportReadingProgress)=>statuses.push(value),
+    onInterrupted:options.structured?(failure:importStatus.ImportReadingFailure)=>failures.push(failure):undefined};
   const render=()=>{cursor=0;tree=api.AssistantImportReader(props);for(const fn of pending.splice(0))fn();};
   render();
-  return {calls,errors,messages,render,props,finished:()=>finished,bytesReads:()=>bytesReads,
+  return {calls,errors,messages,statuses,failures,render,props,finished:()=>finished,bytesReads:()=>bytesReads,
     document:(count:number)=>tree.props.onDocument(count),page:(page:number)=>tree.props.onPage({page,base64:'/9j/2Q==',width:100,height:100}),skip:(from:number,through:number)=>tree.props.onSkipped({from,through}),
     scan:(fn:()=>Promise<any>)=>{heldScan=fn;},bytes:(fn:()=>Promise<Uint8Array>)=>{heldBytes=fn;},cropFailure:()=>{cropFails=true;},
     restart(){for(const hook of hooks)if(hook?.effect){hook.cleanup?.();hook.deps=undefined;}render();},
@@ -87,6 +91,20 @@ test('reintentar una página parcialmente subida cerca de 2000 reutiliza UUIDs y
   assert.deepEqual(app.errors,[]);assert.equal(app.finished(),1);const writes=app.calls.filter(call=>call.path.endsWith('/rows'));
   assert.equal(writes.length,5);assert.ok(writes.every(call=>call.options.body.rows.length===20));assert.equal(new Set(writes.flatMap(call=>call.options.body.rows.map((row:any)=>row.id))).size,100);
   const final=app.calls.filter(call=>call.path.endsWith('/progress')).at(-1);assert.equal(final?.options.body.complete,true);app.unmount();
+});
+
+test('el progreso cuenta productos confirmados y entrega la causa original con la página que se interrumpió',async()=>{
+  const app=worker({structured:true});
+  const cause=Object.assign(new Error('La solicitud tardó demasiado.'),{code:'TIMEOUT',status:0});
+  app.document(15);app.skip(1,1);await drain();app.render();
+  app.scan(async()=>{throw cause;});app.page(2);await drain();
+  assert.equal(app.failures.length,1);assert.equal(app.failures[0].cause,cause);
+  assert.equal(app.failures[0].progress.page,2);assert.equal(app.failures[0].progress.pageCount,15);
+  assert.equal(app.failures[0].progress.completedPages,1);assert.equal(app.failures[0].progress.total,0);
+  assert.deepEqual(app.errors,[]);assert.equal(app.finished(),0);app.unmount();
+  const completed=worker({rows:3});completed.document(1);completed.page(1);await drain();
+  assert.ok(completed.statuses.some(value=>value.stage==='uploading'&&value.total===3));
+  assert.equal(completed.statuses.at(-1)?.stage,'complete');assert.equal(completed.statuses.at(-1)?.completedPages,1);completed.unmount();
 });
 
 test('no acepta saltos o eventos duplicados mientras se analiza otra página y finaliza una sola vez',async()=>{
@@ -112,11 +130,12 @@ test('la revisión del chat muestra tres productos, expande la página y oculta 
   const api=loadFile('AssistantImportReview.tsx',{
     react:{useState(initial:any){const index=cursor++;hooks[index]??={value:initial};return [hooks[index].value,(value:any)=>{hooks[index].value=typeof value==='function'?value(hooks[index].value):value;}];},useEffect(){}},
     'react/jsx-runtime':{jsx:(type:any,props:any)=>({type,props}),jsxs:(type:any,props:any)=>({type,props})},
-    'react-native':{View:'View',Text:'Text',Image:'Image',Pressable:'Pressable',StyleSheet:{create:(value:any)=>value,hairlineWidth:.5}},
+    'react-native':{View:'View',Text:'Text',Image:'Image',ActivityIndicator:'ActivityIndicator',Pressable:'Pressable',StyleSheet:{create:(value:any)=>value,hairlineWidth:.5}},
     '@expo/vector-icons/Ionicons':{__esModule:true,default:'Icon'},
     '../../../api/src/contracts/assistantInventory':{assistantInventoryLabels:{articles:'Artículos',reception:'Recepción',supplier_catalog:'Mi catálogo'}},
     '../lib/api':{requestOnline(){throw Error('No photo reads expected');}},'../theme/ThemeContext':{useTheme:()=>({colors:{primary:'#5842f4',surface:'#fff',text:'#111',muted:'#888',border:'#ccc',error:'#f00'}})},
     '../components/PrimaryButton':{PrimaryButton:'Button'},
+    './status':importStatus,
   });
   const props:any={review:{id:draftId,mode:'catalog',sourceName:'Lista.xlsx',total:40,rows:Array.from({length:20},(_,index)=>({id:String(index),position:index+1,name:'Producto '+(index+1),cost:1,salePrice:2,quantity:1,unit:'Unidad',candidates:[],issues:['Error de prueba']})),
     settings:{destination:'supplier_catalog',currency:'Bs.',supplierName:'Proveedor'},photos:0,duplicateCount:0,complete:true,issues:[],pending:20,page:1,pageSize:20,ready:false,saved:null},token:'test',busy:false,reading:false,progress:'',onPage:(page:number)=>pages.push(page),onConfirm(){},onRead(){},onPause(){},onPrompt(){}};
