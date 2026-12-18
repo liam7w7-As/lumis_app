@@ -113,8 +113,9 @@ export function FormFrame({ children, footer }: { children: ReactNode; footer: R
     <SafeAreaView style={styles.formSafe}>
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <KeyboardFormScroll contentContainerStyle={styles.formScroll} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" showsVerticalScrollIndicator={false}>
-          <StepEntry style={styles.formWidth}>{children}<VoiceStatus /></StepEntry>
+          <StepEntry style={styles.formWidth}>{children}</StepEntry>
         </KeyboardFormScroll>
+        <VoiceStatus />
         <View style={styles.footer}><View style={styles.footerWidth}>{footer}</View></View>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -122,9 +123,9 @@ export function FormFrame({ children, footer }: { children: ReactNode; footer: R
 }
 
 export function CatalogDialog({ title, onClose, children, scale, icon }: { title: string; onClose: () => void; children: ReactNode; scale: number; icon?: React.ComponentProps<typeof LumisDialog>['icon'] }) {
-  return <LumisDialog title={title} scale={scale} onClose={onClose}
+  return <LumisDialog title={title} scale={scale} onClose={onClose} footer={<VoiceStatus />}
     icon={icon ?? (title.includes('proveedor') ? 'storefront-outline' : title.includes('categoría') ? 'grid-outline' : title.includes('Salir') ? 'exit-outline' : 'create-outline')}>
-    {children}<VoiceStatus />
+    {children}
   </LumisDialog>;
 }
 

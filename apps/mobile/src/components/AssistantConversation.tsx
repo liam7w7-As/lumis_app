@@ -38,6 +38,7 @@ import { useVoiceDictation } from '../../../recepcion/src/lib/useVoiceDictation'
 import { feedback } from '../lib/feedback';
 import { AssistantImportActivity } from '../assistantImport/AssistantImportActivity';
 import { importFailureNotice, importProblem, type ImportActivity, type ImportNotice, type ImportReadingFailure, type ImportReadingProgress } from '../assistantImport/status';
+import { VoiceActivity } from './VoiceActivity';
 export type AssistantPhoto = AssistantPhotoGroup;
 export type AssistantAttachment = { kind: 'photo'; photo: AssistantPhoto }
   | { kind: 'pdf' | 'excel'; asset: DocumentPicker.DocumentPickerAsset };
@@ -447,7 +448,7 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
 
   const contextAttachment = attachment ?? (sentAttachment?.used ? null : sentAttachment?.value);
   const productUncertain = productDraft?.status === 'saving' || productDraft?.status === 'outcome_unknown';
-  const canSend = !!history && !pendingBusiness && !productUncertain && !importReading && importSaveUncertain !== activeImportId && !voice.listening && (!!draft.trim() || !!attachment);
+  const canSend = !!history && !pendingBusiness && !productUncertain && !importReading && importSaveUncertain !== activeImportId && !voice.preparing && !voice.processing && !voice.listening && (!!draft.trim() || !!attachment);
   const firstName = assistantFirstName(accountName);
   const showProductReview = (data: ProductReview) => {
     setProductReview(data);
@@ -1013,9 +1014,14 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
         </>}
       </ScrollView>
       <View style={[styles.composer, { borderColor: colors.border, backgroundColor: colors.surface }]}>
-        {(voice.listening || voice.message) && <View style={styles.row}>
-          <Text accessibilityLiveRegion="polite" style={{ flex: 1, color: colors.muted }}>{voice.processing ? 'Transcribiendo…' : voice.listening ? 'Escuchando… Pulsa el micrófono para terminar.' : voice.message}</Text>
-          <Pressable accessibilityRole="button" accessibilityLabel="Cancelar dictado" style={styles.icon} onPress={() => { voice.cancel(); voice.dismissMessage(); }}><Text style={{ color: colors.primary }}>Cancelar</Text></Pressable>
+        {(voice.preparing || voice.processing || voice.listening) && <VoiceActivity
+          phase={voice.preparing ? 'preparing' : voice.processing ? 'processing' : 'listening'}
+          color={colors.primary} onColor={colors.onPrimary} textColor={colors.text} backgroundColor={colors.background}
+          onStop={() => { void voice.dictate({ id:'chat',maxLength:1000,onResult:text=>setDraft(previous=>[previous.trim(),text].filter(Boolean).join(' ').slice(0,1000)) }); }}
+          onCancel={() => { voice.cancel(); voice.dismissMessage(); }} />}
+        {!!voice.message && <View style={styles.row}>
+          <Text accessibilityLiveRegion="polite" style={{ flex: 1, color: colors.error }}>{voice.message}</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel="Cerrar aviso de dictado" style={styles.icon} onPress={voice.dismissMessage}><Ionicons name="close" size={20} color={colors.muted} /></Pressable>
         </View>}
         {showPicker && <View style={styles.row}>
           {([{ source: 'document', title: 'PDF o Excel' }, { source: 'library', title: 'Galería' }, { source: 'camera', title: 'Cámara' }] as const).map(item =>
@@ -1044,9 +1050,11 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
             multiline maxLength={1000} editable={!busy && !productUncertain && !importReading && importSaveUncertain !== activeImportId && !!history && !pendingBusiness} value={draft} onChangeText={text => { voice.cancel(); setDraft(text); }}
             style={[styles.input, { backgroundColor: colors.background, color: colors.text }]} />
           <Pressable accessibilityRole="button" accessibilityLabel={voice.listening ? 'Terminar dictado del mensaje' : 'Dictar mensaje'}
-            disabled={!!busy || productUncertain || !!importReading || importSaveUncertain === activeImportId || !!pendingBusiness || !history || voice.processing || !voice.available} style={styles.icon}
+            accessibilityState={{ selected: !!voice.listening }}
+            disabled={!!busy || productUncertain || !!importReading || importSaveUncertain === activeImportId || !!pendingBusiness || !history || voice.preparing || voice.processing}
+            style={[styles.icon, { borderRadius:14,backgroundColor:voice.listening?colors.primary:undefined,opacity:voice.preparing || voice.processing ? .5 : 1 }]}
             onPress={() => { Keyboard.dismiss(); void voice.dictate({ id: 'chat', maxLength: 1000, onResult: text => setDraft(previous => [previous.trim(), text].filter(Boolean).join(' ').slice(0, 1000)) }); }}>
-            <Ionicons name={voice.listening ? 'stop-circle-outline' : 'mic-outline'} size={23} color={voice.listening ? colors.error : colors.primary} />
+            <Ionicons name={voice.listening ? 'stop-circle-outline' : 'mic-outline'} size={23} color={voice.listening ? colors.onPrimary : colors.primary} />
           </Pressable>
           <Pressable accessibilityRole="button" accessibilityLabel="Enviar mensaje" disabled={!!busy || !canSend} onPress={send}
             style={[styles.mark, { backgroundColor: colors.primary, opacity: busy || !canSend ? 0.45 : 1 }]}>

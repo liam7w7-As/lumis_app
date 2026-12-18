@@ -14,7 +14,7 @@ export function useVoiceDictation({ active, scope, online, transcribe }: {
 }) {
   const recorder = useAudioRecorder(recordingOptions);
   const options = useRef({ online, transcribe });
-  const [state, setState] = useState<VoiceState>({ listening: null, processing: false, message: null });
+  const [state, setState] = useState<VoiceState>({ listening: null, preparing: false, processing: false, message: null });
   const [availability, setAvailability] = useState(0);
   const activeRef = useRef(active);
   useLayoutEffect(() => { options.current = { online, transcribe }; activeRef.current = active; }, [online, transcribe, active]);

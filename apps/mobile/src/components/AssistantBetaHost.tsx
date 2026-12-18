@@ -130,7 +130,7 @@ function AssistantAccess({ token, historyScope }: { token: string; historyScope:
   return <>
     <Pressable accessibilityRole="button" accessibilityLabel="Abrir Asistente Lumis"
       onPress={() => { void check().then(allowed => { if (allowed) setOpen(true); }); }}
-      style={[styles.launcher, launcherSide, { bottom: insets.bottom + 16, backgroundColor: appearance === 'mascot' ? colors.surface : colors.primary }]}>
+      style={[styles.launcher, launcherSide, { bottom: insets.bottom + (path.startsWith('/recepcion') ? 256 : 16), backgroundColor: appearance === 'mascot' ? colors.surface : colors.primary }]}>
       {appearance === 'mascot' ? <AssistantMascot size={46} /> : <Ionicons name="chatbubble-ellipses-outline" size={23} color={colors.onPrimary} />}
     </Pressable>
     <AssistantConversation visible={open} token={token} historyScope={historyScope} accountName={user?.name} historySync={historySync}

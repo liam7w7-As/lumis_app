@@ -1,5 +1,5 @@
 import { useReceptionHost, useReceptionStyles } from './ReceptionHost';
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   ActivityIndicator,
@@ -16,7 +16,8 @@ import type { TextInputProps } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { CreateReceptionUser, ReceptionUser, TextSize } from '../lib/types';
 import { useReceptionVoice } from '../context/ReceptionVoiceProvider';
-import { DictationButton, ReadAloudButton, VoiceSettings, VoiceStatus } from './VoiceControls';
+import { ReadAloudButton, VoiceSettings, VoiceStatus } from './VoiceControls';
+import type { VoiceField } from '../lib/voiceFocus';
 import { colors, fonts, layout, shape } from './designTokens';
 import { BrandMark, Icon, IconButton, usePressMotion, type IconName } from './LumisPresentation';
 import { KeyboardFormScroll, useKeyboardField } from './KeyboardFormScroll';
@@ -42,8 +43,9 @@ export function Page({ children, centered = false }: { children: ReactNode; cent
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <KeyboardFormScroll keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" showsVerticalScrollIndicator={false}
           contentContainerStyle={[styles.scroll, centered && styles.centered]}>
-          <View style={styles.content}>{children}<VoiceStatus /></View>
+          <View style={styles.content}>{children}</View>
         </KeyboardFormScroll>
+        <VoiceStatus />
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
@@ -113,6 +115,16 @@ export function Field({ label, scale = 1, icon, trailing, ...input }: TextInputP
   const keyboard = useKeyboardField();
   const disabled = input.editable === false || input.secureTextEntry === true
     || ['current-password', 'new-password', 'password'].includes(input.autoComplete ?? '') || !input.onChangeText;
+  const latestTarget = useRef<VoiceField | null>(null);
+  useLayoutEffect(() => {
+    latestTarget.current = disabled ? null : { id, label, maxLength: input.maxLength,
+      numeric: ['decimal-pad', 'numeric', 'number-pad', 'phone-pad'].includes(input.keyboardType ?? ''),
+      onResult: text => input.onChangeText?.(text) };
+  });
+  const registerTarget = voice?.registerTarget;
+  useEffect(() => {
+    if (!disabled) return registerTarget?.(id, () => latestTarget.current);
+  }, [disabled, id, registerTarget]);
   return (
     <View style={styles.field}>
       <Text style={[styles.fieldLabel, { fontSize: 14 * scale }]}>{label}</Text>
@@ -124,11 +136,13 @@ export function Field({ label, scale = 1, icon, trailing, ...input }: TextInputP
         placeholderTextColor={colors.placeholder}
         selectionColor={colors.accent}
         {...input}
-        onChangeText={text => { if (voice?.listening === id) voice.cancel(); input.onChangeText?.(text); }}
+        onChangeText={text => { if (voice?.listening === id || voice?.preparing && voice.target?.id === id) voice.cancel(); input.onChangeText?.(text); }}
+        onPressIn={event => { if (!disabled && voice?.enabled) voice.selectTarget(id); input.onPressIn?.(event); }}
         onFocus={event => {
           setFocused(true);
           keyboard?.focus(inputRef.current);
-          if (voice?.listening && voice.listening !== id) voice.cancel(); input.onFocus?.(event);
+          if (!disabled && voice?.enabled) voice.selectTarget(id);
+          input.onFocus?.(event);
         }}
         onBlur={event => {
           setFocused(false);
@@ -137,15 +151,12 @@ export function Field({ label, scale = 1, icon, trailing, ...input }: TextInputP
         }}
         onLayout={event => { keyboard?.reveal(); input.onLayout?.(event); }}
         onContentSizeChange={event => { keyboard?.reveal(); input.onContentSizeChange?.(event); }}
-        style={[styles.input, { fontSize: 16 * scale, borderColor: focused ? colors.accent : colors.inputBorder },
+        style={[styles.input, { fontSize: 16 * scale, borderColor: focused || voice?.enabled && voice.target?.id === id ? colors.accent : colors.inputBorder },
           icon && styles.inputWithIcon, !!trailing && styles.inputWithAction, input.style, input.multiline && keyboard?.inputStyle]}
       />
       {icon && <View pointerEvents="none" style={styles.inputIcon}><Icon name={icon} size={20} color={focused ? colors.accent : colors.placeholder} /></View>}
       {trailing && <View style={styles.inputAction}>{trailing}</View>}
       </View>
-      <DictationButton id={id} label={label} scale={scale} disabled={disabled} maxLength={input.maxLength}
-        numeric={['decimal-pad', 'numeric', 'number-pad', 'phone-pad'].includes(input.keyboardType ?? '')}
-        onResult={text => input.onChangeText?.(text)} />
     </View>
   );
 }

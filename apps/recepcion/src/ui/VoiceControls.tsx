@@ -1,9 +1,11 @@
 import { useReceptionHost, useReceptionStyles } from './ReceptionHost';
-import { useEffect, useId, useState } from 'react';
-import { Animated, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { useCallback, useEffect, useId, useState } from 'react';
+import { useFocusEffect } from 'expo-router';
+import { Animated, Keyboard, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { useReceptionVoice } from '../context/ReceptionVoiceProvider';
 import { colors, fonts, shape } from './designTokens';
 import { Icon, usePressMotion } from './LumisPresentation';
+import { VoiceActivity } from '../../../mobile/src/components/VoiceActivity';
 
 export function VoiceSettings({ scale }: { scale: number }) {
   const { colors } = useReceptionHost();
@@ -13,12 +15,12 @@ export function VoiceSettings({ scale }: { scale: number }) {
   const [error, setError] = useState<string>();
   return <View style={styles.settings}>
     <View style={styles.voiceHeading}><View style={styles.voiceIcon}><Icon name="mic-outline" /></View>
-      <Text accessibilityRole="header" style={[styles.title, { fontSize: 18 * scale }]}>Voz</Text>
+      <Text accessibilityRole="header" style={[styles.title, { fontSize: 18 * scale }]}>Dictado por voz</Text>
     </View>
     <View style={styles.settingRow}>
-      <Text style={[styles.title, { fontSize: 17 * scale, flex: 1 }]}>Activar controles de voz</Text>
-      <Switch accessibilityLabel="Activar controles de voz" value={voice?.enabled ?? false}
-        disabled={!voice?.ready || saving || !(voice.canRead || voice.canDictate)}
+      <Text style={[styles.title, { fontSize: 17 * scale, flex: 1 }]}>Activar dictado por voz</Text>
+      <Switch accessibilityLabel="Activar dictado por voz" value={voice?.enabled ?? false}
+        disabled={!voice?.ready || saving}
         onValueChange={value => {
           if (!voice) return;
           setSaving(true);
@@ -27,10 +29,7 @@ export function VoiceSettings({ scale }: { scale: number }) {
             .finally(() => setSaving(false));
         }} trackColor={{ true: colors.accent, false: colors.inputBorder }} />
     </View>
-    <Text style={[styles.message, { fontSize: 14 * scale, color: colors.muted }]}>{!voice?.canRead && !voice?.canDictate
-      ? 'Este dispositivo no tiene servicios de voz en español disponibles.'
-      : voice.canDictate ? 'Pulsa Dictar, habla y vuelve a pulsar para terminar. El texto queda en el campo para revisarlo. Sin reconocimiento local de español, el dictado necesita internet.'
-        : 'Puedes escuchar las pantallas. El dictado estará disponible en la aplicación instalada si el dispositivo lo admite.'}</Text>
+    <Text style={[styles.message, { fontSize: 14 * scale, color: colors.muted }]}>Selecciona un campo y pulsa el único micrófono de la pantalla. Habla y pulsa Terminar para revisar el texto. Sin reconocimiento local en español, necesitas internet.</Text>
     {!!error && <Text accessibilityLiveRegion="polite" style={styles.message}>{error}</Text>}
   </View>;
 }
@@ -53,54 +52,53 @@ export function ReadAloudButton({ text, scale = 1 }: { text: string; scale?: num
   </Pressable>;
 }
 
-export function DictationButton({ id, label, scale, numeric, maxLength, onResult, disabled }: {
-  id: string;
-  label: string;
-  scale: number;
-  numeric: boolean;
-  maxLength?: number;
-  disabled: boolean;
-  onResult(text: string): void;
-}) {
-  const styles = useReceptionStyles(baseStyles);
-  const voice = useReceptionVoice();
-  const motion = usePressMotion(disabled || !!voice?.processing);
-  const cancel = voice?.cancel;
-  useEffect(() => () => { cancel?.(); }, [cancel]);
-  if (!voice?.enabled || !voice.canDictate || disabled) return null;
-  const listening = voice.listening === id;
-  return <Pressable accessibilityRole="button" accessibilityLabel={`${listening ? 'Terminar dictado' : 'Dictar'} ${label}`} disabled={voice.processing}
-    accessibilityState={{ selected: listening }} style={styles.controlWrap} onPressIn={motion.onPressIn} onPressOut={motion.onPressOut}
-    onPress={() => { void voice.dictate({ id, numeric, maxLength, onResult }); }}>
-    <Animated.View style={[styles.control, listening && styles.active, { transform: [{ scale: motion.scale }] }]}>
-      <Icon name={listening ? 'stop-circle-outline' : 'mic-outline'} size={18} />
-      <Text accessibilityLiveRegion="polite" style={[styles.label, { fontSize: 13 * scale }]}>
-        {listening ? voice.processing ? 'Transcribiendo…' : 'Escuchando… Terminar' : 'Dictar'}
-      </Text>
-    </Animated.View>
-  </Pressable>;
-}
-
 export function VoiceStatus() {
+  const { colors } = useReceptionHost();
   const styles = useReceptionStyles(baseStyles);
   const voice = useReceptionVoice();
-  if (!voice?.enabled || !voice.message && !voice.processing) return null;
-  return <View style={styles.notice}>
-    <Text accessibilityLiveRegion="polite" style={styles.message}>{voice.processing ? 'Convirtiendo tu voz en texto…' : voice.message}</Text>
-    <Pressable accessibilityRole="button" accessibilityLabel={voice.processing ? 'Cancelar dictado' : 'Cerrar aviso de voz'} onPress={voice.processing ? voice.cancel : voice.dismissMessage} style={styles.close}>
-      <Text style={styles.label}>{voice.processing ? 'Cancelar' : 'Entendido'}</Text>
-    </Pressable>
+  const id = useId(), registerSurface = voice?.registerSurface, enabled = voice?.enabled;
+  useFocusEffect(useCallback(() => {
+    if (enabled) return registerSurface?.(id);
+  }, [enabled, id, registerSurface]));
+  if (!voice?.enabled || voice.surface !== id) return null;
+  const active = voice.preparing || voice.processing || !!voice.listening;
+  return <View style={styles.dock}>
+    {active ? <VoiceActivity phase={voice.preparing ? 'preparing' : voice.processing ? 'processing' : 'listening'}
+      color={colors.accent} onColor={colors.onAccent} textColor={colors.text} backgroundColor={colors.tint}
+      targetLabel={voice.target ? 'Campo: ' + voice.target.label : undefined}
+      onStop={() => { void voice.dictateFocused(); }} onCancel={() => { voice.cancel(); voice.dismissMessage(); }} /> :
+      <View style={styles.dockRow}>
+        <View style={styles.dockWords}>
+          <Text style={styles.dockLabel}>Dictado activado</Text>
+          <Text numberOfLines={1} accessibilityLiveRegion="polite" style={styles.target}>{!voice.canDictate ? 'Conéctate para dictar' : voice.target?.label || 'Selecciona un campo'}</Text>
+        </View>
+        <Pressable accessibilityRole="button" accessibilityLabel={voice.target ? 'Dictar en ' + voice.target.label : 'Micrófono de Recepción'}
+          accessibilityState={{ disabled: !voice.target || !voice.canDictate }} disabled={!voice.target || !voice.canDictate}
+          style={[styles.microphone, { backgroundColor: colors.accent, opacity: voice.target && voice.canDictate ? 1 : .4 }]}
+          onPress={() => { Keyboard.dismiss(); void voice.dictateFocused(); }}><Icon name="mic-outline" size={22} color={colors.onAccent} /></Pressable>
+      </View>}
+    {!!voice.message && <View style={styles.notice}>
+      <Text accessibilityLiveRegion="polite" style={[styles.message, { flex: 1 }]}>{voice.message}</Text>
+      <Pressable accessibilityRole="button" accessibilityLabel="Cerrar aviso de voz" onPress={voice.dismissMessage} style={styles.close}>
+        <Icon name="close" size={20} color={colors.warning} />
+      </Pressable>
+    </View>}
   </View>;
 }
 
 const baseStyles = StyleSheet.create({
   controlWrap: { alignSelf: 'flex-start' },
   control: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8, justifyContent: 'center', borderRadius: shape.button, paddingHorizontal: 14, paddingVertical: 9, backgroundColor: colors.tint },
-  active: { backgroundColor: '#e2dcff' },
   label: { color: colors.accent, fontFamily: fonts.semibold },
-  notice: { borderRadius: 16, padding: 14, backgroundColor: colors.warningBackground, gap: 8 },
+  dock: { paddingHorizontal: 12, paddingVertical: 8, gap: 6, backgroundColor: colors.surface, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
+  dockRow: { flexDirection: 'row', gap: 12, alignItems: 'center' },
+  dockWords: { flex: 1, gap: 2 },
+  dockLabel: { fontFamily: fonts.medium, color: colors.accent, fontSize: 12 },
+  target: { fontFamily: fonts.regular, color: colors.muted, fontSize: 12 },
+  microphone: { width: 44, height: 44, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
+  notice: { borderRadius: 12, padding: 8, backgroundColor: colors.warningBackground, gap: 8, flexDirection: 'row', alignItems: 'center' },
   message: { color: colors.warning, fontSize: 14, fontFamily: fonts.regular },
-  close: { minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start' },
+  close: { minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center' },
   settings: { backgroundColor: colors.surface, padding: 20, borderRadius: shape.card, gap: 16, borderWidth: 1, borderColor: colors.border },
   voiceIcon: { height: 42, width: 42, borderRadius: 14, backgroundColor: colors.tint, alignItems: 'center', justifyContent: 'center' },
   voiceHeading: { flexDirection: 'row', alignItems: 'center', gap: 12 },

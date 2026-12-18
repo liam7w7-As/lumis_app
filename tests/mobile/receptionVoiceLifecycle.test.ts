@@ -69,9 +69,11 @@ test('salir mientras se autoriza el micrófono impide grabar y no cancela por el
   const app = harness({ native: false, transcribe: async () => 'texto' }); t.after(() => app.voice.dispose());
   app.setPermission(new Promise(resolve => { permit = resolve; }));
   const pending = app.dictate('chat', false); await tick();
+  assert.equal(app.states.at(-1)?.preparing,true,'La interfaz muestra que está activando el micrófono mientras espera permiso.');
   assert.equal(app.voice.isRequestingPermission(), true);
   app.voice.cancel(); permit({ granted: true }); await pending;
   assert.equal(app.captures, 0);
+  assert.equal(app.states.at(-1)?.preparing,false);
 });
 
 test('una preparación cancelada termina su limpieza antes de que otro campo abra el micrófono', async t => {
@@ -79,12 +81,14 @@ test('una preparación cancelada termina su limpieza antes de que otro campo abr
   const app = harness({ native: false, transcribe: async () => 'texto' }); t.after(() => app.voice.dispose());
   app.setPreparation(new Promise(resolve => { prepare = resolve; }));
   const first = app.dictate('first', false); await tick();
+  assert.equal(app.states.at(-1)?.preparing,true);
   app.voice.cancel();
   const second = app.dictate('second', false); await tick();
   assert.equal(app.captures, 0);
   prepare(); await first; await second;
   assert.equal(app.captures, 1); assert.ok(app.stops >= 1); assert.ok(app.discarded >= 1);
   assert.equal(app.states.at(-1)?.listening, 'second');
+  assert.equal(app.states.at(-1)?.preparing,false);
 });
 
 test('el chat y Recepción comparten la exclusión del micrófono y nunca ejecutan dos dictados', async t => {

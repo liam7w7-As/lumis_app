@@ -2,6 +2,7 @@ import { useReceptionHost, useReceptionMoney, useReceptionStyles } from './Recep
 import { useMemo, useState } from 'react';
 import { ActivityIndicator, Animated, FlatList, Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { VoiceStatus } from './VoiceControls';
 import { catalogFilterSummary, filterCatalogProducts } from '../lib/catalogFilters';
 import type { CatalogExport, CatalogFilters } from '../lib/catalogFilters';
 import { calculateProductPpp } from '../lib/catalogTypes';
@@ -173,6 +174,7 @@ export function CatalogListScreen({ user, catalog, loading, syncing, online, pen
             onPress={() => choosing ? toggleProduct(item.id) : onOpen(item.id)} />;
         }}
       />
+      <VoiceStatus />
       {admin && onExport && <View style={styles.exportBar}>
         <View style={styles.exportButton}>
           <Button label="Exportar PDF" icon="document-text-outline" disabled={!products.length && !selectedProducts.length} scale={scale}

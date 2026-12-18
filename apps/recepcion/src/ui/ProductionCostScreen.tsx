@@ -3,6 +3,7 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
 import { BackHandler, FlatList, Keyboard, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { VoiceStatus } from './VoiceControls';
 import { createCatalogId } from '../lib/catalogId';
 import { catalogUnitKey } from '../lib/catalogUnits';
 import { calculateProductPpp, type CatalogLot, type CatalogProduct } from '../lib/catalogTypes';
@@ -291,6 +292,7 @@ function CostWorkspace(props: ProductionCostScreenProps) {
         <Text style={[styles.highlight, { fontSize: 17 * scale }]}>Por unidad: {formatAmount(item.totals.unitCost)}</Text>
         <Button label={`Abrir ${item.name}`} onPress={() => { setSaved(false); setEditing({ costing: item }); }} tone="secondary" scale={scale} />
       </Card></View>} />
+    <VoiceStatus />
   </SafeAreaView>;
 }
 

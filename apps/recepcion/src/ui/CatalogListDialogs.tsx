@@ -78,8 +78,8 @@ function CatalogSheet({ title, children, footer, onClose, scale, closeDisabled }
   scale: number;
   closeDisabled?: boolean;
 }) {
-  return <LumisDialog title={title} icon={title === 'Filtros' ? 'options-outline' : 'document-text-outline'} sheet scale={scale} onClose={onClose} footer={footer} closeDisabled={closeDisabled}>
-    {children}<VoiceStatus />
+  return <LumisDialog title={title} icon={title === 'Filtros' ? 'options-outline' : 'document-text-outline'} sheet scale={scale} onClose={onClose} footer={<><VoiceStatus />{footer}</>} closeDisabled={closeDisabled}>
+    {children}
   </LumisDialog>;
 }
 

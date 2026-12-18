@@ -1,7 +1,7 @@
 import { chooseSpanishLocale, spokenNumber } from './spanishVoice';
 
 export type VoiceTarget = { id: string; numeric?: boolean; maxLength?: number; onResult(text: string): void };
-export type VoiceState = { listening: string | null; processing: boolean; message: string | null };
+export type VoiceState = { listening: string | null; preparing: boolean; processing: boolean; message: string | null };
 export type VoiceTranscribe = (base64: string, format: 'm4a' | 'webm', signal: AbortSignal) => Promise<string>;
 type Subscription = { remove(): void };
 export interface NativeVoice {
@@ -31,7 +31,7 @@ export function createVoiceDictation(options: {
   native?: NativeVoice | null; capture: VoiceCapture; online(): boolean;
   transcribe?: VoiceTranscribe; changed(state: VoiceState): void;
 }) {
-  let state: VoiceState = { listening: null, processing: false, message: null };
+  let state: VoiceState = { listening: null, preparing: false, processing: false, message: null };
   let revision = 0, disposed = false, permissionRequests = 0;
   let target: VoiceTarget | null = null, captureStarted = false, usingNative = false;
   let nativeSubscriptions: Subscription[] = [];
@@ -66,7 +66,7 @@ export function createVoiceDictation(options: {
       }
     });
     if (releaseOwner === cancel) releaseOwner = null;
-    update({ listening: null, processing: false });
+    update({ listening: null, preparing: false, processing: false });
   };
   const current = (request: number) => request === revision && !disposed && target !== null;
   const fail = (request: number, message: string) => {
@@ -84,7 +84,7 @@ export function createVoiceDictation(options: {
   };
   const finish = async () => {
     const request = revision;
-    if (!current(request) || state.processing) return;
+    if (!current(request) || state.processing || state.preparing) return;
     clearTimers(); update({ processing: true });
     if (usingNative) {
       try { native!.stop(); } catch { fail(request, 'No se pudo terminar el dictado. Inténtalo de nuevo.'); }
@@ -114,10 +114,10 @@ export function createVoiceDictation(options: {
   };
   const dictate = async (input: VoiceTarget) => {
     if (disposed) return;
-    if (target?.id === input.id) { if (!permissionRequests) await finish(); return; }
+    if (target?.id === input.id) { if (!permissionRequests && !state.preparing) await finish(); return; }
     releaseOwner?.(); cancel(); releaseOwner = cancel;
     const request = revision;
-    target = input; partial = ''; update({ message: null });
+    target = input; partial = ''; update({ preparing: true, message: null });
     try {
       await stopping;
       if (!current(request)) return;
@@ -149,7 +149,7 @@ export function createVoiceDictation(options: {
             : event.error === 'network' ? 'El servicio de voz necesita conexión. Inténtalo con internet.'
               : 'No se pudo reconocer la voz. Inténtalo de nuevo.');
         })];
-        update({ listening: input.id, processing: false });
+        update({ listening: input.id, preparing: false, processing: false });
         native!.start({ lang: spanishLocal || chooseSpanishLocale(locales.locales), interimResults: true, continuous: false,
           maxAlternatives: 1, requiresOnDeviceRecognition: !!spanishLocal, addsPunctuation: !input.numeric });
       } else {
@@ -160,7 +160,7 @@ export function createVoiceDictation(options: {
         stopping = stopping.catch(() => {}).then(() => prepared);
         await prepared;
         if (!current(request)) return;
-        options.capture.start(); update({ listening: input.id, processing: false });
+        options.capture.start(); update({ listening: input.id, preparing: false, processing: false });
       }
       if (current(request)) timeout = setTimeout(() => { void finish(); }, 60000);
     } catch (cause) {

@@ -25,6 +25,7 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
   let fileImports = false, pickedFiles = 0, importWrites = 0;
   let importResponse: any;
   let voiceTarget: { onResult(text: string): void } | undefined;
+  let voiceState: {preparing:boolean;listening:string|null;processing:boolean}={preparing:false,listening:null,processing:false};
   const notices: { kind: string; title: string; message: string }[] = [];
   let loseConfirmation = false;
   let chatOverride: any;
@@ -68,7 +69,7 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
     '../assistantImport/status': importStatus,
     '../lib/feedback': { feedback: Object.fromEntries(['info', 'warning', 'error', 'success'].map(kind => [kind,
       (title: string, message: string) => { notices.push({ kind, title, message }); }])) },
-    '../../../recepcion/src/lib/useVoiceDictation': { useVoiceDictation: () => ({ available: true, listening: null, processing: false,
+    '../../../recepcion/src/lib/useVoiceDictation': { useVoiceDictation: () => ({ available: true, ...voiceState,
       message: null, cancel() {}, dismissMessage() {}, dictate: async (target: typeof voiceTarget) => { voiceTarget = target; } }) },
     '../../../recepcion/src/lib/catalogPhoto': { pickCatalogPhotos: async () => pickedPhotos ?? [photo] },
     '../../../api/src/contracts/assistantState': assistantState,
@@ -113,6 +114,7 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
     './PrimaryButton': { PrimaryButton: 'PrimaryButton' },
     './AssistantMascot': { AssistantMascot: 'AssistantMascot' },
     './AssistantPdfPreview': { AssistantPdfPreview: 'AssistantPdfPreview' },
+    './VoiceActivity': { VoiceActivity: 'VoiceActivity' },
     '../lib/assistantWorkflow': workflowTools,
   };
   const load = (path: string, imports: Record<string, unknown>): any => {
@@ -642,4 +644,14 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
   assert.equal(productWrites,1);
   assert.equal(requests.findLast(body=>body.operationId && !body.preview).operationId,submitted.operationId);
   assert.match(JSON.stringify(render()),/Producto registrado: Makawa corregido/);
+  voiceState={preparing:true,listening:null,processing:false};
+  assert.equal(nodes(render()).find(node=>node.type==='VoiceActivity')?.props.phase,'preparing');
+  assert.equal(find('Enviar mensaje').props.disabled,true);
+  voiceState={preparing:false,listening:'chat',processing:false};
+  assert.equal(nodes(render()).find(node=>node.type==='VoiceActivity')?.props.phase,'listening');
+  assert.equal(find('Terminar dictado del mensaje').props.accessibilityState.selected,true);
+  voiceState={preparing:false,listening:null,processing:true};
+  assert.equal(nodes(render()).find(node=>node.type==='VoiceActivity')?.props.phase,'processing','La transcripción sigue visible aunque no haya un campo escuchando.');
+  voiceState={preparing:false,listening:null,processing:false};
+  assert.equal(nodes(render()).find(node=>node.type==='VoiceActivity'),undefined);
 });
