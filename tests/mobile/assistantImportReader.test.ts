@@ -4,6 +4,7 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import * as importStatus from '../../apps/mobile/src/assistantImport/status';
+import { importRowId } from '../../apps/api/src/contracts/assistantImportIdentity';
 
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
 async function drain() { for(let index=0;index<8;index++)await tick(); }
@@ -21,7 +22,8 @@ function media() {
     open(){return {readBytes:(size:number)=>{readSizes.push(size);return files.get(this.uri)!.subarray(0,size);},close(){}};}}
   const api=loadFile('media.ts',{'expo-file-system':{File,FileMode:{ReadOnly:'r'},Paths:{cache:{uri:'file:///cache'}}},
     'expo-image-manipulator':{SaveFormat:{JPEG:'jpeg'},ImageManipulator:{manipulate(){decodes++;let size={width:100,height:100};return {crop(value:any){size={width:value.width,height:value.height};},resize(value:any){size=value;resizes.push(value);},release(){releases++;},async renderAsync(){return {release(){releases++;},async saveAsync(){const uri='file:///rendered-'+(++serial)+'.jpg';files.set(uri,new Uint8Array([1]));afterSave?.();return {uri,base64:'/9j/2Q==',...size};}};}};}}},
-    '../supplierCatalog/ids':{createSupplierCatalogId:()=>String(++serial)}});
+    '../supplierCatalog/ids':{createSupplierCatalogId:()=>String(++serial)},
+    '../../../api/src/contracts/assistantImportIdentity':{importRowId}});
   return {api,files,deleted,resizes,readSizes,decodes:()=>decodes,releases:()=>releases,onSave:(fn:()=>void)=>{afterSave=fn;}};
 }
 const draftId='12345678-1234-4234-8234-000000000001';

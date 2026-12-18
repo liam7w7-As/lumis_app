@@ -1,0 +1,6 @@
+/public/brand/
+/public/pdf/pdf.mjs
+/public/pdf/pdf.worker.mjs
+/public/pdf/wasm/
+/public/pdf/cmaps/
+/public/pdf/standard_fonts/
