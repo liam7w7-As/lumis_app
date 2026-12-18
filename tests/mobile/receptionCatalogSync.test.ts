@@ -63,6 +63,29 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+test('corregir proveedores y reasignar lotes offline se restaura y sincroniza sin alterar el PPP', async () => {
+  const {store,read}=fixture();
+  await store.commit(scope,createdCatalog,1,[]);
+  let remote=structuredClone(createdCatalog);
+  const sent:string[]=[];
+  const changed={...supplier,name:'Proveedor corregido',phone:'70000009'}, nextSupplier={...supplier,id:'supplier-2',name:'Otro proveedor'};
+  const options={scope,store,fetchCatalog:async()=>remote,fetchPhoto:async()=>({base64:'',version:''}),apply:async(operation:CatalogOperation)=>{
+    sent.push(operation.id);
+    if(operation.kind==='edit-supplier') remote={...remote,suppliers:remote.suppliers.map(s=>s.id===supplier.id?changed:s)};
+    if(operation.kind==='change-lot-supplier') remote={...remote,suppliers:[...remote.suppliers,nextSupplier],lots:remote.lots.map(l=>l.id===firstLot.id?{...l,supplierId:nextSupplier.id}:l)};
+  }};
+  const offline=createCatalogSync(options);await offline.initialize();
+  await offline.enqueue({id:'edit-provider',kind:'edit-supplier',expected:supplier,supplier:changed});
+  await offline.enqueue({id:'reassign-lot',kind:'change-lot-supplier',lotId:firstLot.id,previousSupplierId:supplier.id,supplierId:nextSupplier.id,supplier:nextSupplier});
+  assert.equal(offline.snapshot().catalog.suppliers[0].phone,'70000009');
+  assert.equal(offline.snapshot().catalog.lots[0].supplierId,nextSupplier.id);
+  assert.equal(calculatePpp(offline.snapshot().catalog.lots),30);offline.stop();
+  const restored=createCatalogSync(options);await restored.initialize();assert.equal(restored.snapshot().pendingCount,2);
+  restored.setOnline(true);await restored.refresh();
+  assert.deepEqual(sent,['edit-provider','reassign-lot']);assert.equal(read(scope).operations.length,0);
+  assert.deepEqual(restored.snapshot().catalog.lots[0],{...firstLot,supplierId:nextSupplier.id});
+});
+
 test('restaura productos, fotos y lotes guardados sin conexión y los envía en orden al reconectar', async () => {
   const { read, store } = fixture();
   const sent: string[] = [];

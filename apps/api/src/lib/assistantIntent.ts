@@ -1,3 +1,4 @@
+import { supplierIntentSchema, supplierIntentOutput } from './assistantSupplierSchema';
 import { z } from 'zod';
 import { assistantTaskKinds } from '../contracts/assistantChat';
 import { inventoryIntentSchema, inventoryIntentOutput } from './assistantInventorySchema';
@@ -34,12 +35,13 @@ export const assistantTaskSchema = z.object({
   document: assistantDocumentIntentSchema.nullable().optional(),
   sheet: assistantProductSheetIntentSchema.nullable().optional(),
   inventory: inventoryIntentSchema.nullable().optional(),
+  supplier: supplierIntentSchema.nullable().optional(),
 }).strict();
 
 const nullable = (type: string) => ({ type: [type, 'null'] });
 const searchTextOutput = { ...nullable('string'), maxLength: 150 };
 const taskProperties = {
-  kind: { type: 'string', enum: assistantTaskKinds.filter(kind => kind !== 'find_inventory' && kind !== 'edit_inventory') }, query: searchTextOutput, target: searchTextOutput, client: searchTextOutput,
+  kind: { type: 'string', enum: assistantTaskKinds.filter(kind => kind !== 'find_inventory' && kind !== 'edit_inventory' && kind !== 'edit_supplier') }, query: searchTextOutput, target: searchTextOutput, client: searchTextOutput,
   reference: nullable('integer'), amount: nullable('number'), quantity: nullable('number'), unitCost: nullable('number'), date: nullable('string'),
   period: { type: ['string', 'null'], enum: ['hoy', 'semana', 'mes', null] }, pendingOnly: nullable('boolean'),
   lines: { type: ['array', 'null'], items: {
@@ -49,7 +51,7 @@ const taskProperties = {
 };
 export const assistantTaskOutput = { anyOf: [{ type: 'null' }, {
   type: 'object', additionalProperties: false, required: Object.keys(taskProperties), properties: { ...taskProperties,
-    kind: { type: 'string', enum: assistantTaskKinds.filter(kind => !['find_quotes', 'draft_sale', 'edit_quote', 'edit_sale', 'convert_quote', 'product_sheet', 'find_inventory', 'edit_inventory'].includes(kind)) },
+    kind: { type: 'string', enum: assistantTaskKinds.filter(kind => !['find_quotes', 'draft_sale', 'edit_quote', 'edit_sale', 'convert_quote', 'product_sheet', 'find_inventory', 'edit_inventory', 'edit_supplier'].includes(kind)) },
   },
 }] };
 
@@ -68,7 +70,7 @@ const documentProperties = {
 };
 export const assistantDocumentTaskOutput = { anyOf: [{ type: 'null' }, { type: 'object', additionalProperties: false,
   required: [...Object.keys(taskProperties), 'document'], properties: { ...taskProperties,
-    kind: { type: 'string', enum: assistantTaskKinds.filter(kind => !['product_sheet', 'find_inventory', 'edit_inventory'].includes(kind)) },
+    kind: { type: 'string', enum: assistantTaskKinds.filter(kind => !['product_sheet', 'find_inventory', 'edit_inventory', 'edit_supplier'].includes(kind)) },
     document: { anyOf: [{ type: 'null' }, { type: 'object', additionalProperties: false, required: Object.keys(documentProperties), properties: documentProperties }] },
   } }] };
 const sheetProperties = { source: { type: ['string', 'null'], enum: ['products', 'reception', null] }, receptionId: nullable('string'),
@@ -79,10 +81,13 @@ export const assistantProductSheetTaskOutput = { anyOf: [{ type: 'null' }, { typ
     sheet: { anyOf: [{ type: 'null' }, { type: 'object', additionalProperties: false, required: Object.keys(sheetProperties), properties: sheetProperties }] },
   } }] };
 export const assistantInventoryTaskOutput = { anyOf: [{ type: 'null' }, { ...assistantProductSheetTaskOutput.anyOf[1],
-  required: [...Object.keys(taskProperties), 'document', 'sheet', 'inventory'], properties: {
-    ...assistantProductSheetTaskOutput.anyOf[1].properties, kind: { type: 'string', enum: assistantTaskKinds.filter(kind => kind !== 'find_products' && kind !== 'change_prices') }, inventory: inventoryIntentOutput,
+  required: [...Object.keys(taskProperties), 'document', 'sheet', 'inventory', 'supplier'], properties: {
+    ...assistantProductSheetTaskOutput.anyOf[1].properties, kind: { type: 'string', enum: assistantTaskKinds.filter(kind => kind !== 'find_products' && kind !== 'change_prices') }, inventory: inventoryIntentOutput, supplier: supplierIntentOutput,
   },
 }] };
+export const assistantLegacyInventoryTaskOutput = { anyOf:[{type:'null'}, { ...assistantProductSheetTaskOutput.anyOf[1],
+  required:[...Object.keys(taskProperties),'document','sheet','inventory'], properties:{...assistantProductSheetTaskOutput.anyOf[1].properties,
+    kind:{type:'string',enum:assistantTaskKinds.filter(kind=>!['find_products','change_prices','edit_supplier'].includes(kind))}, inventory:inventoryIntentOutput } }] };
 export const assistantProductSheetInstructions =
   'Puedes preparar fichas comerciales PDF con task=product_sheet y action=none, usando datos reales de productos guardados de la empresa. Una ficha comercial se genera para compartir; escanear/leer una ficha técnica para registrar un producto sigue usando action=product. ' +
   'Usa query para el nombre o código, reference para el #ID real de Artículos y sheet.receptionId solo para un UUID de Recepción conocido. sheet.source puede ser products (Artículos) o reception (Recepción); no son el mismo inventario ni Mi catálogo. Si no sabes cuál es, deja source=null y la app buscará coincidencias. No inventes IDs, medidas, características, fotos ni ventajas comerciales. ' +

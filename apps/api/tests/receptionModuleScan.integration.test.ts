@@ -376,7 +376,7 @@ test('el escaneo de Recepción integrada comparte cupos, reservas y sesiones con
     const tasks = '/api/assistant/tasks';
     await call(tasks + '/products?search=foco', admin.token, 'GET', undefined, 403);
     await db.execute('UPDATE users SET assistant_beta=1 WHERE id IN (?,?,?)', [admin.id, other.id, seller.id]);
-    assert.deepEqual(await call('/api/assistant/access?capabilities=1', admin.token), { enabled: true, businessTools: true, historySync: true, documentTools: true, productSheets: true, workflows: true, inventoryTools: true });
+    assert.deepEqual(await call('/api/assistant/access?capabilities=1', admin.token), { enabled: true, businessTools: true, historySync: true, documentTools: true, productSheets: true, workflows: true, inventoryTools: true, fileImports:true, voice:true, stateful:true });
     const intent = await call('/api/assistant/chat', admin.token, 'POST', {
       turns: [{ role: 'user', text: 'Muéstrame los focos' }], attachment: null, businessTools: true,
     });
@@ -452,7 +452,7 @@ test('el escaneo de Recepción integrada comparte cupos, reservas y sesiones con
     await confirm(prefix + '/catalog/sync', 'receive_lot', lotId, lot, 200);
     await confirm(prefix + '/catalog/sync', 'receive_lot', lotId, lot, 200);
     const [audit] = await db.query<RowDataPacket[]>('SELECT task,user_id FROM assistant_business_audit WHERE business_id=? ORDER BY task', [businessA]);
-    assert.deepEqual(audit.map(row => row.task), ['add_payment', 'change_prices', 'delivery', 'draft_quote', 'receive_lot']);
+    assert.deepEqual(audit.map(row => row.task), ['add_payment', 'change_prices', 'create_product', 'create_product', 'delivery', 'draft_quote', 'receive_lot']);
     assert.ok(audit.every(row => row.user_id === admin.id));
     await db.execute('UPDATE users SET assistant_beta=0 WHERE id=?', [admin.id]);
     await assert.rejects(liveArticles.searchArticles({ query: '', ids: [], page: 1 }), /beta|asistente/i);

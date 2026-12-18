@@ -9,11 +9,11 @@ import type { AssistantWorkflow } from '../../../api/src/contracts/assistantWork
 
 export { ASSISTANT_HISTORY_LIMIT, ASSISTANT_TURN_LIMIT };
 export const ASSISTANT_CONTEXT_LIMIT = 7;
-
-export type ConversationTurn = AssistantChatTurn & { attachmentLabel?: string; context?: string };
+export type ConversationTurn = AssistantChatTurn & { attachmentLabel?: string; context?: string; photos?: import('./assistantPhotos').AssistantLocalPhoto[] };
 export type PendingAssistantWrite = { id: string; result: AssistantBusinessResult & { write: AssistantWrite } };
 export type AssistantThread = { id: string; title: string; turns: ConversationTurn[]; pendingBusiness?: PendingAssistantWrite;
   importLocal?: import('../assistantImport/AssistantImportReader').AssistantImportLocalFile; importOperationId?: string;
+  photos?: import('./assistantPhotos').AssistantStoredPhotos;
   workflow?: AssistantWorkflow;
   memory?: AssistantMemory; changeId?: string; syncedChangeId?: string; syncedRevision?: number; updatedAt?: string };
 export type AssistantAppearance = 'mascot' | 'icon';
@@ -105,7 +105,7 @@ export function updateAssistantThread(history: AssistantHistory, id: string, tur
     changeId: createSupplierCatalogId(), updatedAt: new Date().toISOString(),
     memory: { ...previous?.memory, ...(summary ? { summary } : {}), ...memory } };
   const recent = [thread, ...history.threads.filter(item => item.id !== id)];
-  return { ...history, activeId: id, threads: recent.filter((item, index) => index < ASSISTANT_HISTORY_LIMIT || !!item.pendingBusiness || !!item.workflow?.steps.length) };
+  return { ...history, activeId: id, threads: recent.filter((item, index) => index < ASSISTANT_HISTORY_LIMIT || !!item.pendingBusiness || !!item.workflow?.steps.length || !!item.memory?.productDraft && item.memory.productDraft.status !== 'saved') };
 }
 
 export function assistantConversationContent(thread: AssistantThread): AssistantConversationContent {
@@ -121,7 +121,7 @@ const fromRemote = (remote: AssistantRemoteThread): AssistantThread => {
   return { ...content, syncedRevision: revision, syncedChangeId: remote.changeId };
 };
 const recentThreads = (threads: AssistantThread[]) => threads.sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
-  .filter((thread, index) => index < ASSISTANT_HISTORY_LIMIT || thread.pendingBusiness || thread.workflow?.steps.length || !thread.syncedChangeId || thread.changeId !== thread.syncedChangeId);
+  .filter((thread, index) => index < ASSISTANT_HISTORY_LIMIT || thread.pendingBusiness || thread.workflow?.steps.length || thread.memory?.productDraft && thread.memory.productDraft.status !== 'saved' || !thread.syncedChangeId || thread.changeId !== thread.syncedChangeId);
 
 export type AssistantHistoryTransport = {
   list(): Promise<{ threads: AssistantRemoteThread[] }>;
@@ -139,7 +139,10 @@ export async function syncAssistantHistory(scope: string, transport: AssistantHi
       const index = threads.findIndex(local => local.id === thread.id);
       if (index < 0) threads.push(fromRemote(thread));
       else if (threads[index].syncedChangeId && threads[index].changeId === threads[index].syncedChangeId && thread.revision > (threads[index].syncedRevision ?? 0)) {
+        const pending = threads[index].memory?.productDraft;
         threads[index] = { ...fromRemote(thread), pendingBusiness: threads[index].pendingBusiness, workflow: threads[index].workflow,
+          ...(pending && ['saving','outcome_unknown'].includes(pending.status) ? { memory:{...thread.memory,productDraft:pending,lastExecution:threads[index].memory?.lastExecution} } : {}),
+          photos: threads[index].photos,
           importLocal: threads[index].importLocal, importOperationId: threads[index].importOperationId };
       }
     }

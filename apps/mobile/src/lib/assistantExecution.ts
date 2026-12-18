@@ -137,6 +137,9 @@ export async function confirmAssistantWrite(task: AssistantWrite, operationId: s
         return { message: 'La entrega quedó registrada. Puedes abrir la nota para regenerar su PDF.', documents };
       }
     }
+    case 'edit_supplier':
+      await post('/api/modules/recepcion/catalog/sync', task.operation);
+      return { message: 'Proveedor actualizado en Recepción.' };
     case 'receive_lot':
       await post('/api/modules/recepcion/catalog/sync', task.operation);
       return { message: 'Lote registrado en Recepción.' };

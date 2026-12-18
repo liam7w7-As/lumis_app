@@ -13,8 +13,7 @@ import { scannerAvailable } from '../lib/imageExtraction';
 import { pendingScanReservations, recentMeteredScans } from '../lib/scanReservations';
 import { ApiError, unauthorized } from '../middlewares/errorHandler';
 import { authenticateUser, type AuthRequest } from '../middlewares/requireAuth';
-
-const inputSchema = z.object({ scanId: z.string().uuid(), base64: z.string().min(1).max(666668) }).strict();
+const inputSchema = z.object({ scanId: z.string().uuid(), base64: z.string().min(1).max(666668), additionalPhotos: z.array(z.string().min(1).max(666668)).max(5).optional() }).strict();
 const pending = () => new ApiError(409, 'La ficha se sigue leyendo. Espera un momento y reintenta con la misma foto.', 'SCAN_PENDING');
 interface ScanRow extends RowDataPacket {
   image_hash: string; state: 'pending' | 'complete' | 'failed'; result_json: string | null;
@@ -47,9 +46,14 @@ export function createReceptionModuleScanRouter(reader: ReceptionSheetReader = r
       if (member && member.role !== 'admin') throw new ApiError(403, 'Solo el administrador puede escanear fichas en Recepción.', 'RECEPTION_ACTION_DENIED');
       if (assistant) await assertAssistantBeta(req.userId!, req.businessId!);
       const data = inputSchema.parse(req.body);
-      const image = decodeImage(data.base64);
+      const image: import('../lib/imageExtraction').VisionImage = decodeImage(data.base64);
       if (image.buffer.length > 500000) throw new ApiError(413, 'La ficha debe pesar menos de 500 KB. Elige otra foto.');
-      const hash = createHash('sha256').update(image.buffer).digest('hex');
+      const additionalImages = (data.additionalPhotos ?? []).map(decodeImage);
+      if (additionalImages.some(photo => photo.buffer.length > 500000)) throw new ApiError(413, 'Cada foto debe pesar menos de 500 KB.');
+      const hashState = createHash('sha256').update(image.buffer);
+      for (const photo of additionalImages) hashState.update(':'+photo.buffer.length+':').update(photo.buffer);
+      image.additionalImages = additionalImages;
+      const hash = hashState.digest('hex');
       const businessId = req.businessId!, accountId = req.userId!;
       identity = [businessId, member?.member.id ?? accountId, data.scanId];
       connection = await pool.getConnection();

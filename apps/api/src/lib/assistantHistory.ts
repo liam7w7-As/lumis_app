@@ -2,10 +2,13 @@ import { z } from 'zod';
 import { ASSISTANT_MEMORY_LIMIT, ASSISTANT_TURN_LIMIT } from '../contracts/assistantHistory';
 import { assistantTaskSchema } from './assistantIntent';
 import { inventorySource } from './assistantInventorySchema';
+import { assistantExecutionSchema, assistantProductDraftSchema } from './assistantState';
 
 const inventoryReference = z.object({ source: inventorySource, id: z.string().min(1).max(36), name: z.string().max(150) }).strict();
 
 export const assistantMemorySchema = z.object({
+  selectedPhotoIndex: z.number().int().min(1).max(6).optional(),
+  productDraft: assistantProductDraftSchema.optional(), lastExecution: assistantExecutionSchema.optional(),
   importId: z.string().uuid().optional(),
   selectedInventory: z.array(inventoryReference).max(16).optional(),
   lastInventory: z.object({ source: z.enum(['articles', 'reception', 'supplier_catalog', 'all']).nullable(), query: z.string().max(150).nullable(),

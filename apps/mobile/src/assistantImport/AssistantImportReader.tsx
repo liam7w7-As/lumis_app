@@ -9,8 +9,7 @@ import { SupplierCatalogPdfRenderer } from '../supplierCatalog/scan/SupplierCata
 import { persistCatalogPage, removeCatalogMedia } from '../supplierCatalog/scan/media';
 import { bytesThumbnail, imageJpeg, importRowId } from './media';
 import type { ImportReadingFailure, ImportReadingProgress } from './status';
-
-export type AssistantImportLocalFile = { id: string; asset: DocumentPickerAsset };
+export type AssistantImportLocalFile = { id: string; asset: DocumentPickerAsset; assets?: DocumentPickerAsset[] };
 type ImportRow = { name: string; sku: string; description: string; unit: string; brand: string; origin: string;
   cost: number | null; salePrice: number | null; quantity: number | null; photoBase64?: string };
 const createLifecycle = (review: AssistantImportReview) => ({ controller: new AbortController(), pageCount: 0, busy: false, total: review.total,
@@ -161,10 +160,13 @@ export function AssistantImportReader({ token, local, review, onProgress, onFini
           if (active(state)) await finished(state, Math.ceil(parsed.rows.length / 20) + 1);
           return;
         }
-        const image = await imageJpeg(local.asset.uri, signal);
-        if (!active(state)) return;
-        state.pageCount = 1;
-        await readImage({ page: 1, ...image }, state);
+        const images = local.assets ?? [local.asset];
+        state.pageCount = images.length;
+        for (let index=state.nextPage-1; index<images.length; index++) {
+          const image = await imageJpeg(images[index].uri, signal);
+          if (!active(state)) return;
+          await readImage({ page:index+1,...image }, state);
+        }
       } catch (problem) { fail(state, problem); }
     };
     void start();

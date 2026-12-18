@@ -1,7 +1,7 @@
 import { ApiError } from '../middlewares/errorHandler';
 
 export const scannerAvailable = () => !!process.env.OPENAI_API_KEY?.trim();
-export interface VisionImage { buffer: Buffer; ext: 'png' | 'jpeg' | 'webp' }
+export interface VisionImage { buffer: Buffer; ext: 'png' | 'jpeg' | 'webp'; additionalImages?: VisionImage[] }
 
 export async function extractImageJson(image: VisionImage, options: {
   name: string;
@@ -24,7 +24,7 @@ export async function extractImageJson(image: VisionImage, options: {
         instructions: options.instructions,
         input: [{ role: 'user', content: [
           { type: 'input_text', text: options.prompt },
-          { type: 'input_image', image_url: `data:image/${image.ext};base64,${image.buffer.toString('base64')}`, detail: 'high' },
+          ...[image, ...(image.additionalImages ?? [])].map(photo => ({ type: 'input_image', image_url: `data:image/${photo.ext};base64,${photo.buffer.toString('base64')}`, detail: 'high' })),
         ] }],
         text: { format: { type: 'json_schema', name: options.name, strict: true, schema: options.schema } },
       }),

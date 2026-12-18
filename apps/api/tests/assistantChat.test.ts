@@ -252,8 +252,9 @@ test('el chat envía la imagen real y solo el primer nombre de la cuenta al lect
   });
 
   await readAssistantChat(input, true, 'Ana Pérez');
-  const [metadata, image] = payloads[0].input[0].content;
-  assert.deepEqual(JSON.parse(metadata.text), { firstName: 'Ana', turns, attachment: 'photo', photoIncluded: true });
+  const [metadata, label, image] = payloads[0].input[0].content;
+  assert.equal(label.text, 'Foto 1');
+  assert.deepEqual(JSON.parse(metadata.text), { firstName: 'Ana', turns, attachment: 'photo', photoIncluded: true, photoCount: 1 });
   assert.deepEqual(image, { type: 'input_image', image_url: 'data:image/jpeg;base64,' + photoBase64, detail: 'high' });
   assert.equal(payloads[0].store, false);
   assert.equal(payloads[0].model, 'gpt-6-luna');

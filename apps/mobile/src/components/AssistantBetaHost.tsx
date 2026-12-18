@@ -43,6 +43,7 @@ function AssistantAccess({ token, historyScope }: { token: string; historyScope:
   const [workflowsEnabled, setWorkflowsEnabled] = useState(false);
   const [inventoryEnabled, setInventoryEnabled] = useState(false);
   const [importsEnabled, setImportsEnabled] = useState(false);
+  const [stateful,setStateful] = useState(false);
   const [historySync, setHistorySync] = useState(false);
   const [appearance, setAppearance] = useState<AssistantAppearance>('mascot');
   const [open, setOpen] = useState(false);
@@ -72,7 +73,7 @@ function AssistantAccess({ token, historyScope }: { token: string; historyScope:
       let fileImports = false;
       let historyEnabled = false;
       try {
-        const { data } = await requestOnline<{ enabled: boolean; businessTools?: boolean; historySync?: boolean; documentTools?: boolean; productSheets?: boolean; workflows?: boolean; inventoryTools?: boolean; fileImports?: boolean }>(endpoint + '/access?capabilities=1', {
+        const { data } = await requestOnline<{ enabled: boolean; businessTools?: boolean; historySync?: boolean; documentTools?: boolean; productSheets?: boolean; workflows?: boolean; inventoryTools?: boolean; fileImports?: boolean; stateful?: boolean }>(endpoint + '/access?capabilities=1', {
           token, timeoutMs: 6000, signal: controller.signal,
         });
         allowed = data?.enabled === true;
@@ -83,6 +84,7 @@ function AssistantAccess({ token, historyScope }: { token: string; historyScope:
         inventoryTools = data?.inventoryTools === true;
         fileImports = data?.fileImports === true;
         historyEnabled = data?.historySync === true;
+        setStateful(data?.stateful === true);
       } catch (error) {
         if (!(error instanceof ApiError) || ![401, 403, 404].includes(error.status)) return false;
         allowed = false;
@@ -132,7 +134,7 @@ function AssistantAccess({ token, historyScope }: { token: string; historyScope:
       {appearance === 'mascot' ? <AssistantMascot size={46} /> : <Ionicons name="chatbubble-ellipses-outline" size={23} color={colors.onPrimary} />}
     </Pressable>
     <AssistantConversation visible={open} token={token} historyScope={historyScope} accountName={user?.name} historySync={historySync}
-      fileImports={importsEnabled} currency={company?.moneda ?? 'Bs.'} onImportExport={catalogId => { setSavedCatalog(catalogId); setExportPdf(true); }} onImportSaved={(source, catalogId) => {
+      stateful={stateful} fileImports={importsEnabled} currency={company?.moneda ?? 'Bs.'} onImportExport={catalogId => { setSavedCatalog(catalogId); setExportPdf(true); }} onImportSaved={(source, catalogId) => {
         if (source === 'reception') void refreshReception().catch(() => {});
         if (source === 'supplier_catalog') { void refreshSupplier().catch(() => {}); setSavedCatalog(catalogId); }
       }}
@@ -159,7 +161,7 @@ function AssistantAccess({ token, historyScope }: { token: string; historyScope:
         },
         confirm: async (task, id, signal) => {
           const result = await confirmAssistantWrite(task, id, token, signal);
-          if (task.kind === 'receive_lot') void refreshReception().catch(() => {});
+          if (task.kind === 'receive_lot' || task.kind === 'edit_supplier') void refreshReception().catch(() => {});
           if (task.kind === 'edit_inventory') {
             if (task.changes.some(change => change.source === 'reception')) void refreshReception().catch(() => {});
             if (task.changes.some(change => change.source === 'supplier_catalog')) void refreshSupplier().catch(() => {});

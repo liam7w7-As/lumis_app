@@ -1,10 +1,12 @@
+import { assistantPhotoList, storeAssistantPhotos, storedAssistantPhotos, restoreAssistantPhotos, type AssistantPhotoGroup } from '../lib/assistantPhotos';
+import { ASSISTANT_PHOTO_LIMIT, mergeAssistantProductFields, type AssistantProductDraft, type AssistantProductFields } from '../../../api/src/contracts/assistantState';
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { ActivityIndicator, AppState, Image, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as DocumentPicker from 'expo-document-picker';
 import { Directory, File, Paths } from 'expo-file-system';
-import { pickCatalogPhoto } from '../../../recepcion/src/lib/catalogPhoto';
+import { pickCatalogPhotos } from '../../../recepcion/src/lib/catalogPhoto';
 import { assistantFirstName, type AssistantChatReply, type AssistantTask } from '../../../api/src/contracts/assistantChat';
 import { useTheme } from '../theme/ThemeContext';
 import { ApiError, requestOnline, type Product } from '../lib/api';
@@ -36,14 +38,11 @@ import { useVoiceDictation } from '../../../recepcion/src/lib/useVoiceDictation'
 import { feedback } from '../lib/feedback';
 import { AssistantImportActivity } from '../assistantImport/AssistantImportActivity';
 import { importFailureNotice, importProblem, type ImportActivity, type ImportNotice, type ImportReadingFailure, type ImportReadingProgress } from '../assistantImport/status';
-
-export type AssistantPhoto = { base64: string; scanId: string };
+export type AssistantPhoto = AssistantPhotoGroup;
 export type AssistantAttachment = { kind: 'photo'; photo: AssistantPhoto }
   | { kind: 'pdf' | 'excel'; asset: DocumentPicker.DocumentPickerAsset };
-
-const attachmentLabel = (attachment: AssistantAttachment) => attachment.kind === 'photo' ? 'Foto del producto' : attachment.asset.name;
-const photoUri = (attachment: Extract<AssistantAttachment, { kind: 'photo' }>) => 'data:image/jpeg;base64,' + attachment.photo.base64;
-type ProductReview = { state: 'review'; name: string | null; price: number | null; candidates: { id: number; name: string; price: number }[] };
+const attachmentLabel = (attachment: AssistantAttachment) => attachment.kind === 'photo' ? `${assistantPhotoList(attachment.photo).length} fotos adjuntas` : attachment.asset.name;
+type ProductReview = { fields?: AssistantProductFields; state: 'review'; name: string | null; price: number | null; candidates: { id: number; name: string; price: number }[] };
 type ProductResult = ProductReview | { state: 'saved'; product: Product };
 
 export type AssistantBusinessTools = {
@@ -58,12 +57,12 @@ export type AssistantBusinessTools = {
   share(pdf: PreparedPdf): Promise<void>;
   money(value: number): string;
 };
-
-export function AssistantConversation({ visible, token, historyScope, accountName, onClose, onRevoke, onThreadChange, onAction, businessTools, historySync = false, fileImports = false, onImportSaved, onImportExport, currency = 'Bs.',
+export function AssistantConversation({ visible, token, historyScope, accountName, onClose, onRevoke, onThreadChange, onAction, businessTools, historySync = false, fileImports = false, stateful = false, onImportSaved, onImportExport, currency = 'Bs.',
   appearance = 'mascot', onAppearanceChange, children }: {
   visible: boolean; token: string; historyScope: string; accountName?: string; onClose(): void; onRevoke(): void; onThreadChange(): void;
   onAction(action: AssistantChatReply, attachment: AssistantAttachment): boolean;
   businessTools?: AssistantBusinessTools;
+  stateful?: boolean;
   historySync?: boolean;
   fileImports?: boolean;
   currency?: string;
@@ -130,6 +129,9 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
     void loadAssistantHistory(historyScope).then(
       saved => { if (current) {
         setHistory(saved);
+        const draft = saved.threads.find(t=>t.id===saved.activeId)?.memory?.productDraft;
+        if (draft && draft.status !== 'saved') { setProductName(draft.fields.name ?? ''); setProductPrice(draft.fields.price==null?'':String(draft.fields.price)); }
+
         setSelection(saved.threads.find(thread => thread.id === saved.activeId)?.memory?.selectedProducts ?? []);
         setInventorySelection(saved.threads.find(thread => thread.id === saved.activeId)?.memory?.selectedInventory ?? []);
       } },
@@ -170,6 +172,16 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
   }, [visible, historySync, history, historyScope, token, busy, importReading, saveFailed]);
 
   const activeThread = history?.threads.find(thread => thread.id === history.activeId);
+  const productDraft = stateful ? activeThread?.memory?.productDraft : undefined;
+  useEffect(() => {
+    const stored = activeThread?.photos;
+    if (!visible || !stored || sentAttachment?.value.kind === 'photo' && sentAttachment.value.photo.scanId === stored.scanId || attachment) return;
+    let current = true;
+    void restoreAssistantPhotos(stored).then(photo => {
+      if (current) setSentAttachment({ turn:activeThread!.turns.find(t=>t.photos?.length) ?? {role:'user',text:'Fotos adjuntas'}, value:{kind:'photo',photo},used:!!stored.used });
+    }, problem => { if (current) setError(problem instanceof Error ? problem.message : 'Vuelve a adjuntar las fotos.'); });
+    return () => { current=false; };
+  }, [visible,activeThread,attachment,sentAttachment]);
   const activeImportId = fileImports ? activeThread?.memory?.importId : undefined;
   const activeImport = importReview?.id === activeImportId ? importReview : null;
   useEffect(() => {
@@ -209,6 +221,8 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
     setSelection(history.threads.find(thread => thread.id === id)?.memory?.selectedProducts ?? []);
     setInventorySelection(history.threads.find(thread => thread.id === id)?.memory?.selectedInventory ?? []);
     setProductReview(null);
+    const draft = history.threads.find(t=>t.id===id)?.memory?.productDraft;
+    setProductName(draft?.fields.name ?? ''); setProductPrice(draft?.fields.price==null?'':String(draft.fields.price));
     setAttachment(null);
     setSentAttachment(null);
     setShowPicker(false);
@@ -234,6 +248,14 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
       }
       else if (onFailure) onFailure(problem);
       else setError(problem instanceof Error ? problem.message : 'No se pudo completar la solicitud.');
+      const current = latestHistory.current, thread = current?.threads.find(t=>t.id===current.activeId);
+      if (current && thread && stateful) {
+        const message = (problem instanceof Error ? problem.message : 'No se pudo completar la solicitud.').slice(0,350);
+        const pending = thread.memory?.productDraft;
+        const uncertain = pending?.status === 'saving' && (!(problem instanceof ApiError) || problem.status === 0 || problem.status >= 500 || ['TIMEOUT','NETWORK_ERROR'].includes(problem.code ?? ''));
+        persist(updateAssistantThread(current,thread.id,thread.turns,{ lastExecution:{action:label,status:uncertain?'outcome_unknown':'failed',message,...(problem instanceof ApiError && problem.code ? {code:problem.code}: {})},
+          ...(pending && pending.status !== 'saved' ? {productDraft:{...pending,status:uncertain?'outcome_unknown':'failed',message}} : {}) }));
+      }
     } finally {
       if (operation.current === controller) operation.current = null;
       if (!controller.signal.aborted) setBusy('');
@@ -277,7 +299,8 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
     setImportProgress(message);
     setImportActivity(current => current ? { ...current, stage: progress.stage === 'checking' || progress.stage === 'complete' ? 'checking' : 'reading', message, progress } : current);
   };
-  const beginFileImport = (mode: 'catalog' | 'purchase', selectedAsset?: DocumentPicker.DocumentPickerAsset) => {
+  const beginFileImport = (mode: 'catalog' | 'purchase', selectedAsset?: DocumentPicker.DocumentPickerAsset, selectedAssets?: DocumentPicker.DocumentPickerAsset[]) => {
+    if (productDraft && ['saving','outcome_unknown'].includes(productDraft.status)) { setError('Primero verifica el registro del producto pendiente.'); return; }
     if (!fileImports || !history || busy || importReading) return;
     Keyboard.dismiss(); voice.cancel(); setShowPicker(false); setShowHistory(false);
     let createdDraft = false;
@@ -311,7 +334,7 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
       const current = latestHistory.current!;
       const currentThread = current.threads.find(item => item.id === current.activeId);
       const threadId = currentThread?.memory?.importId || currentThread?.pendingBusiness ? createSupplierCatalogId() : currentThread?.id ?? createSupplierCatalogId();
-      const local: AssistantImportLocalFile = { id, asset };
+      const local: AssistantImportLocalFile = { id, asset, ...(selectedAssets ? { assets:selectedAssets } : {}) };
       let next = updateAssistantThread(current, threadId, [...(threadId === currentThread?.id ? currentThread.turns : []),
         { role: 'user', text: mode === 'catalog' ? 'Leer este archivo para Mi catálogo.' : 'Analizar esta compra y preparar sus productos.', attachmentLabel: asset.name.slice(0, 255) },
         { role: 'assistant', text: 'Voy a leer el archivo. Después revisaremos los productos y los datos que falten antes de guardarlos.' }], {
@@ -409,14 +432,22 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
         else if (/\.(xlsx|csv)$/i.test(asset?.name ?? '')) setAttachment({ kind: 'excel', asset });
         else throw new Error('Selecciona un PDF, Excel (.xlsx) o CSV.');
       } else {
-        const base64 = await pickCatalogPhoto(source);
-        if (base64 && !signal.aborted) setAttachment({ kind: 'photo', photo: { base64, scanId: createSupplierCatalogId() } });
+        const current = attachment?.kind === 'photo' ? assistantPhotoList(attachment.photo)
+          : stateful && productDraft && productDraft.status !== 'saved' && sentAttachment?.value.kind === 'photo' && !sentAttachment.used ? assistantPhotoList(sentAttachment.value.photo) : [];
+        if (current.length >= ASSISTANT_PHOTO_LIMIT) throw Error('Puedes adjuntar hasta seis fotos por envío. Quita una para añadir otra.');
+        const photos = await pickCatalogPhotos(source, stateful ? ASSISTANT_PHOTO_LIMIT-current.length : 1);
+        if (photos.length && !signal.aborted) {
+          const added = await storeAssistantPhotos(photos);
+          const combined = [...current,...assistantPhotoList(added)];
+          setAttachment({ kind:'photo',photo:{scanId:createSupplierCatalogId(),base64:combined[0].base64,photos:combined} });
+        }
       }
     });
   };
 
   const contextAttachment = attachment ?? (sentAttachment?.used ? null : sentAttachment?.value);
-  const canSend = !!history && !pendingBusiness && !importReading && importSaveUncertain !== activeImportId && !voice.listening && (!!draft.trim() || !!attachment);
+  const productUncertain = productDraft?.status === 'saving' || productDraft?.status === 'outcome_unknown';
+  const canSend = !!history && !pendingBusiness && !productUncertain && !importReading && importSaveUncertain !== activeImportId && !voice.listening && (!!draft.trim() || !!attachment);
   const firstName = assistantFirstName(accountName);
   const showProductReview = (data: ProductReview) => {
     setProductReview(data);
@@ -452,31 +483,51 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
   };
   const finishProduct = async (thread: AssistantHistory, id: string, messages: ConversationTurn[], message: string, product: { id: number; name: string }, signal: AbortSignal) => {
     const completed = updateAssistantThread(thread, id, [...messages, { role: 'assistant', text: message }], {
+      ...(stateful ? { lastExecution:{action:'create_product',status:'saved' as const,message},productDraft:{...(thread.threads.find(t=>t.id===id)?.memory?.productDraft ?? {id:createSupplierCatalogId(),fields:{},receiptRead:false}),status:'saved' as const,productId:product.id,message} } : {}),
       lastTask: { kind: 'product_sheet', reference: product.id, query: product.name, sheet: { source: 'products' } }, taskStatus: 'completed',
     });
-    persist(completed);
+    const done = {...completed,threads:completed.threads.map(t=>t.id===id && t.photos ? {...t,photos:{...t.photos,used:true}}:t)};
+    persist(done);
     setProductReview(null);
     setReply(null);
     setSentAttachment(current => current ? { ...current, used: true, sheetProduct: { source: 'products', id: String(product.id) } } : null);
-    await completeWorkflowStep(completed, id, signal, { kind: 'product', id: product.id });
+    await completeWorkflowStep(done, id, signal, { kind: 'product', id: product.id });
   };
-  const prepareProduct = async (photo: AssistantPhoto, signal: AbortSignal, thread: AssistantHistory, id: string, messages: ConversationTurn[]) => {
-    setBusy('Leyendo ficha técnica…');
-    await requestOnline('/api/assistant/product-sheet', { method: 'POST', token, body: photo, signal, timeoutMs: 75000 });
+  const prepareProduct = async (photo: AssistantPhoto | undefined, signal: AbortSignal, thread: AssistantHistory, id: string, messages: ConversationTurn[], fields?: AssistantProductFields, photoIndex?: number) => {
+    const previous = thread.threads.find(t=>t.id===id)?.memory?.productDraft;
+    let pending: AssistantProductDraft = previous && previous.status !== 'saved' ? {...previous,fields:mergeAssistantProductFields(previous.fields,fields)}
+      : {id:createSupplierCatalogId(),fields:fields ?? {},receiptRead:false,status:'collecting'};
+    if (photoIndex) pending = {...pending,photoIndex};
+    if (photo && pending.scanId !== photo.scanId) pending = {...pending,id:createSupplierCatalogId(),scanId:photo.scanId,receiptRead:false};
+    if (pending.status === 'saving' || pending.status === 'outcome_unknown') {
+      setProductReview({state:'review',name:pending.fields.name ?? null,price:pending.fields.price ?? null,candidates:[],fields:pending.fields});
+      setProductName(pending.fields.name ?? ''); setProductPrice(pending.fields.price==null?'':String(pending.fields.price));
+      setError('El resultado del registro está pendiente de verificar. Pulsa Verificar registro para revisar el mismo envío.'); return;
+    }
+    if (stateful) persist(updateAssistantThread(thread,id,messages,{productDraft:pending}));
+    if (photo && !pending.receiptRead) {
+      setBusy('Leyendo fotos del producto…');
+      await requestOnline('/api/assistant/product-sheet', { method:'POST',token,signal,timeoutMs:75000,
+        body:{scanId:photo.scanId,base64:photo.base64,...(stateful ? {additionalPhotos:assistantPhotoList(photo).slice(1).map(p=>p.base64)} : {})} });
+      pending = {...pending,receiptRead:true};
+      if (stateful) persist(updateAssistantThread(latestHistory.current!,id,messages,{productDraft:pending}));
+    }
     if (signal.aborted) return;
-    const { data } = await requestOnline<ProductResult>('/api/assistant/products', {
-      method: 'POST', token, signal, body: { scanId: photo.scanId, preview: true },
-    });
+    const {data} = await requestOnline<ProductResult>('/api/assistant/products', {method:'POST',token,signal,
+      body:{...(pending.receiptRead && pending.scanId ? {scanId:pending.scanId}:!stateful && photo?{scanId:photo.scanId}:{}),...(stateful?{operationId:pending.id,...pending.fields}:{}),preview:true} });
     if (signal.aborted) return;
-    if (data.state === 'review') showProductReview(data);
-    else {
-      await finishProduct(thread, id, messages, 'Producto registrado: ' + data.product.name, data.product, signal);
-      void rememberAssistantProduct(token, data.product).catch(() => {});
+    if (data.state === 'review') {
+      showProductReview(data);
+      pending = {...pending,fields:data.fields ?? mergeAssistantProductFields(pending.fields,{name:data.name,price:data.price}),status:'review'};
+      if (stateful) persist(updateAssistantThread(latestHistory.current!,id,messages,{productDraft:pending,lastExecution:{action:'create_product',status:pending.fields.name && pending.fields.price!=null?'ready':'needs_input',message:pending.fields.name && pending.fields.price!=null?'Producto listo para revisar y confirmar.':'Falta el nombre o el precio de venta. Puedes escribirlos aquí.'}}));
+    } else {
+      await finishProduct(latestHistory.current ?? thread,id,messages,'Producto registrado: '+data.product.name,data.product,signal);
+      void rememberAssistantProduct(token,data.product).catch(()=>{});
     }
   };
   const confirmProduct = () => {
-    if (!history || !activeThread || !productReview || contextAttachment?.kind !== 'photo') return;
-    const matched = productReview.candidates.find(candidate => candidate.id === existingProduct);
+    if (!history || !activeThread || (!productReview && !productDraft) || (!stateful && contextAttachment?.kind !== 'photo')) return;
+    const matched = productReview?.candidates.find(candidate => candidate.id === existingProduct);
     if (matched) {
       void run('Preparando producto…', signal => finishProduct(history, activeThread.id, turns, 'Ya está en Productos: ' + matched.name + '.', matched, signal));
       return;
@@ -488,15 +539,21 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
     }
     Keyboard.dismiss();
     void run('Registrando producto…', async signal => {
+      const uncertain = productDraft?.status === 'outcome_unknown' || productDraft?.status === 'saving';
+      const frozen = productDraft ? uncertain ? productDraft : { ...productDraft,fields:{...productDraft.fields,name:productName.trim(),price:Number(amount)},createSeparate:!!productReview?.candidates.length && existingProduct === null,status:'saving' as const } : undefined;
+      const queued = stateful && frozen ? updateAssistantThread(history,activeThread.id,turns,{productDraft:frozen}) : history;
+      await saveAssistantHistory(historyScope,queued); latestHistory.current=queued; setHistory(queued);
       const { data } = await requestOnline<ProductResult>('/api/assistant/products', {
         method: 'POST', token, signal,
-        body: { scanId: contextAttachment.photo.scanId, name: productName.trim(), price: Number(amount),
-          createSeparate: !!productReview.candidates.length && existingProduct === null && productName.trim() === productReview.name },
+        body: { ...(stateful ? frozen?.receiptRead && frozen.scanId ? {scanId:frozen.scanId}:{} : contextAttachment?.kind === 'photo'?{scanId:contextAttachment.photo.scanId}:{}),
+          ...(stateful && frozen ? {operationId:frozen.id,...frozen.fields}:{name:productName.trim(),price:Number(amount)}),
+          ...(stateful && contextAttachment?.kind === 'photo' ? {photoBase64:assistantPhotoList(contextAttachment.photo)[(frozen?.photoIndex ?? 1)-1]?.base64}:{}),
+          createSeparate: stateful ? !!frozen?.createSeparate : !!productReview?.candidates.length && existingProduct === null },
       });
       if (signal.aborted) return;
       if (data.state === 'review') showProductReview(data);
       else {
-        await finishProduct(history, activeThread.id, turns, 'Producto registrado: ' + data.product.name, data.product, signal);
+        await finishProduct(latestHistory.current ?? history, activeThread.id, turns, 'Producto registrado: ' + data.product.name, data.product, signal);
         void rememberAssistantProduct(token, data.product).catch(() => {});
       }
     });
@@ -505,7 +562,7 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
     if (!businessTools || !history || !activeThread || !taskCard?.write || operation.current) return;
     const write = taskCard.write;
     const accepted: PendingAssistantWrite = pendingBusiness ?? {
-      id: write.kind === 'receive_lot' ? write.operation.id : createSupplierCatalogId(),
+      id: write.kind === 'receive_lot' || write.kind === 'edit_supplier' ? write.operation.id : createSupplierCatalogId(),
       result: { ...taskCard, write },
     };
     Keyboard.dismiss();
@@ -531,6 +588,7 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
       const completed = updateAssistantThread(setPendingAssistantWrite(queued, activeThread.id), activeThread.id,
         [...turns, { role: 'assistant', text: result.message }], {
           taskStatus: 'completed', lastResult: undefined, lastInventory: undefined,
+          ...(stateful ? {lastExecution:{action:write.kind,status:'saved' as const,message:result.message.slice(0,350)}}:{}),
           selectedInventory: write.kind === 'edit_inventory' ? [] : inventorySelection,
           selectedProducts: write.kind === 'change_prices' ? [] : selection,
           ...(activeThread.memory?.lastTask && document ? {
@@ -566,7 +624,7 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
     if (!history || !activeThread || !sheet || !businessTools?.createSheet) return;
     const candidate = contextAttachment?.kind === 'photo' ? contextAttachment : sentAttachment?.value.kind === 'photo' &&
       sentAttachment.sheetProduct?.source === sheet.product.source && sentAttachment.sheetProduct.id === sheet.product.id ? sentAttachment.value : null;
-    const photo = sheet.photo === 'attached' && candidate ? candidate.photo.base64 : undefined;
+    const photo = sheet.photo === 'attached' && candidate ? assistantPhotoList(candidate.photo)[(activeThread.memory?.selectedPhotoIndex ?? 1)-1]?.base64 : undefined;
     Keyboard.dismiss();
     void run('Generando ficha comercial…', async signal => {
       const result = await businessTools.createSheet!(sheet, signal, photo);
@@ -593,7 +651,7 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
     void run('Pensando…', async signal => {
       const turn: ConversationTurn = {
         role: 'user', text: text || (attachment?.kind === 'photo' ? 'Te envío esta foto.' : 'Te envío este archivo.'),
-        ...(attachment ? { attachmentLabel: attachmentLabel(attachment) } : {}),
+        ...(attachment ? { attachmentLabel: attachmentLabel(attachment),...(attachment.kind === 'photo' ? {photos:assistantPhotoList(attachment.photo).map(({id,uri})=>({id,uri}))}: {}) } : {}),
       };
       const messages = [...turns, turn];
       setReply(null);
@@ -606,24 +664,25 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
             role: message.role, text: (message.text + (message.context ? '\n' + message.context : '')).slice(0, 1000),
           })),
           attachment: contextAttachment?.kind ?? null,
-          ...(historySync ? { memory: assistantConversationMemory(activeThread, messages) } : {}),
+          ...(stateful ? {stateful:true}:{}),
+          ...((historySync || stateful) ? { memory: assistantConversationMemory(activeThread, messages) } : {}),
           ...(businessTools ? { businessTools: true, selectedProducts: selection.map(row => ({ ...row, name: row.name.slice(0, 150) })) } : {}),
           ...(businessTools?.inventoryTools ? { inventoryTools: true, selectedInventory: inventorySelection,
             inventoryPhotoAvailable: contextAttachment?.kind === 'photo' || sentAttachment?.value.kind === 'photo' } : {}),
-          ...(fileImports && activeImportId ? { fileImports: true, importId: activeImportId } : {}),
+          ...(fileImports ? { fileImports: true, ...(activeImportId ? { importId: activeImportId } : {}) } : {}),
           ...(businessTools?.documentActions ? { documentTools: true } : {}),
           ...(businessTools?.productSheets ? { productSheets: true,
             ...(attachment?.kind !== 'photo' && sentAttachment?.sheetProduct ? { availableSheetPhoto: sentAttachment.sheetProduct } : {}),
           } : {}),
           ...(businessTools?.workflows ? { workflows: true, ...(workflow && workflow.completed < workflow.total ? { workflowContext: workflow } : {}) } : {}),
-          ...(contextAttachment?.kind === 'photo' ? { photoBase64: contextAttachment.photo.base64 } : {}),
+          ...(contextAttachment?.kind === 'photo' ? stateful ? {photos:assistantPhotoList(contextAttachment.photo).map(p=>p.base64)} : {photoBase64:contextAttachment.photo.base64} : {}),
         },
       });
       if (signal.aborted) return;
       const id = activeThread?.id ?? createSupplierCatalogId();
       const transcript = [...messages, { role: 'assistant' as const, text: result.data.text }];
       let nextHistory = updateAssistantThread(history, id, transcript, result.data.cancelTask
-        ? { lastTask: undefined, lastResult: undefined, lastInventory: undefined, taskStatus: 'cancelled', selectedProducts: [], selectedInventory: [] }
+        ? { lastTask: undefined, lastResult: undefined, lastInventory: undefined, taskStatus: 'cancelled',productDraft:undefined,lastExecution:undefined, selectedProducts: [], selectedInventory: [] }
         : result.data.task ? { lastTask: result.data.task, lastResult: undefined, lastInventory: undefined, taskStatus: 'review', selectedProducts: selection } : undefined);
       if (result.data.cancelTask || result.data.task || result.data.action !== 'none') {
         setBusiness(null); setProductReview(null);
@@ -634,6 +693,8 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
           nextHistory = updateAssistantThread(nextHistory, id, transcript, { lastTask: undefined, lastResult: undefined, lastInventory: undefined, selectedProducts: [], selectedInventory: [], taskStatus: 'review' });
         }
       }
+      if (result.data.photoIndex) nextHistory = updateAssistantThread(nextHistory,id,transcript,{selectedPhotoIndex:result.data.photoIndex});
+      if (attachment?.kind === 'photo') nextHistory = {...nextHistory,threads:nextHistory.threads.map(t=>t.id===id?{...t,photos:storedAssistantPhotos(attachment.photo)}:t)};
       persist(nextHistory);
       setReply(result.data);
       if (result.data.cancelTask) { setBusiness(null); setSelection([]); setInventorySelection([]); }
@@ -654,9 +715,15 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
         return;
       }
       if (result.data.exportPdf && activeImport?.saved?.catalogId) onImportExport?.(activeImport.saved.catalogId);
-      if (result.data.action === 'product' && contextAttachment?.kind === 'photo') {
+      if (result.data.action === 'product' && (stateful || contextAttachment?.kind === 'photo')) {
         setBusiness(null);
-        await prepareProduct(contextAttachment.photo, signal, nextHistory, id, transcript);
+        await prepareProduct(contextAttachment?.kind === 'photo' ? contextAttachment.photo : undefined, signal, nextHistory, id, transcript, result.data.product, result.data.photoIndex);
+      }
+      if (result.data.action === 'catalog' && fileImports && contextAttachment?.kind === 'photo') {
+        const assets = assistantPhotoList(contextAttachment.photo).map((p,i)=>({uri:p.uri,name:'Foto-'+(i+1)+'.jpg',mimeType:'image/jpeg',lastModified:Date.now()}));
+        const words = text.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+        const mode = /\bmi catalogo\b/.test(words) && !/\b(?:articulos|recepcion)\b/.test(words) ? 'catalog' : 'purchase';
+        setTimeout(()=>beginFileImport(mode,assets[0],assets),0); return;
       }
       if (result.data.action === 'catalog' && fileImports && contextAttachment && contextAttachment.kind !== 'photo') {
         setTimeout(() => beginFileImport('catalog', contextAttachment.asset), 0);
@@ -670,16 +737,17 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
       if (businessTools && result.data.action === 'none' && result.data.task) {
         const task = result.data.task;
         setBusy('Consultando…');
+        const selectedPhoto = contextAttachment?.kind === 'photo' ? assistantPhotoList(contextAttachment.photo)[(result.data.photoIndex ?? 1)-1] : undefined;
         const inventoryPhoto = task.kind === 'edit_inventory'
-          ? contextAttachment?.kind === 'photo' ? contextAttachment.photo.base64 : sentAttachment?.value.kind === 'photo' ? sentAttachment.value.photo.base64 : undefined
+          ? contextAttachment?.kind === 'photo' ? selectedPhoto?.base64 : sentAttachment?.value.kind === 'photo' ? sentAttachment.value.photo.base64 : undefined
           : undefined;
         const prepared = await businessTools.prepare(task, selection, 1, signal,
-          inventoryPhoto ? { base64: inventoryPhoto } : contextAttachment?.kind === 'photo' ? {} : sentAttachment?.value.kind === 'photo' ? sentAttachment.sheetProduct : undefined);
+          inventoryPhoto ? { base64: inventoryPhoto } : contextAttachment?.kind === 'photo' ? {base64:selectedPhoto?.base64} : sentAttachment?.value.kind === 'photo' ? sentAttachment.sheetProduct : undefined);
         if (signal.aborted) return;
         setBusiness({ task, result: prepared, page: 1 });
         const context = [prepared.message, ...(prepared.products?.slice(0, 6).map(row => `#${row.id} ${row.name}`) ?? []),
           ...(businessTools.documentActions ? prepared.lines?.slice(0, 6) ?? [] : [])].join(' · ').slice(0, 350);
-        persist(updateAssistantThread(nextHistory, id, [...messages, { role: 'assistant', text: result.data.text, context }], assistantBusinessMemory(task, prepared)));
+        persist(updateAssistantThread(nextHistory, id, [...messages, { role: 'assistant', text: result.data.text, context }], {...assistantBusinessMemory(task,prepared),...(stateful ? {lastExecution:{action:task.kind,status:prepared.write || prepared.sheet?'ready' as const:'needs_input' as const,message:prepared.message.slice(0,350)}}:{})}));
       }
     });
   };
@@ -752,7 +820,7 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
           <Ionicons name={syncFailed ? 'cloud-offline-outline' : 'cloud-outline'} size={18} color={colors.muted} />
           <Text style={{ color: colors.muted, flex: 1 }}>{syncFailed
             ? 'Guardado en este teléfono. Reintentaremos la sincronización al recuperar la conexión.'
-            : 'Historial de tu cuenta. Las fotos y los archivos se adjuntan de nuevo al retomar otro día.'}</Text>
+            : 'Historial de tu cuenta. Las fotos se conservan en este teléfono; en otro dispositivo debes adjuntarlas de nuevo.'}</Text>
         </View>}
         {history.threads.length ? history.threads.map(thread => <Pressable key={thread.id} accessibilityRole="button"
           accessibilityState={{ selected: thread.id === history.activeId }} onPress={() => selectThread(thread.id)}
@@ -764,6 +832,7 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
       </ScrollView> : null}
       <View style={showHistory ? styles.hidden : styles.thread}>
       <ScrollView ref={scroll} style={styles.thread} contentContainerStyle={styles.messages}
+        onLayout={() => scroll.current?.scrollToEnd({ animated: false })}
         keyboardShouldPersistTaps="handled" onContentSizeChange={() => scroll.current?.scrollToEnd({ animated: false })}>
         {!history && (loadFailed ? <PrimaryButton title="Reintentar cargar el historial" onPress={() => setLoadFailed(false)} />
           : <ActivityIndicator accessibilityLabel="Cargando historial" color={colors.primary} />)}
@@ -775,13 +844,14 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
         </View>}
         {turns.map((turn, index) => <View key={index} style={[styles.bubble, turn.role === 'user' && styles.mine,
           { backgroundColor: turn.role === 'user' ? colors.primary : colors.surface }]}>
-          {sentAttachment?.turn === turn && sentAttachment.value.kind === 'photo' && <Image
-            source={{ uri: photoUri(sentAttachment.value) }} accessibilityLabel="Foto enviada" resizeMode="contain" style={styles.sentPhoto} />}
+          {!!turn.photos?.length && <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{height:145,flexGrow:0}}>
+            {turn.photos.map((photo,index)=><Image key={photo.id} source={{uri:photo.uri}} accessibilityLabel={'Foto enviada '+(index+1)} resizeMode="contain" style={styles.sentPhoto} />)}
+          </ScrollView>}
           {turn.attachmentLabel && <Text style={[styles.label, { color: colors.onPrimary }]}>{turn.attachmentLabel}</Text>}
           <Text style={[styles.message, { color: turn.role === 'user' ? colors.onPrimary : colors.text }]}>{turn.text}</Text>
         </View>)}
-        {reply?.action === 'product' && <View style={[styles.action, { borderColor: colors.border }]}>
-          {!ready ? <Text style={{ color: colors.muted }}>Adjunta y envía una foto del producto o su ficha.</Text> : productReview ? <>
+        {(reply?.action === 'product' || !reply && productDraft && productDraft.status !== 'saved') && <View style={[styles.action, { borderColor: colors.border }]}>
+          {!ready && !stateful ? <Text style={{ color: colors.muted }}>Adjunta y envía una foto del producto o su ficha.</Text> : productReview ? <>
             <Text style={[styles.label, { color: colors.text }]}>Producto en revisión</Text>
             {productReview.candidates.map(candidate => <Pressable key={candidate.id} accessibilityRole="radio"
               accessibilityState={{ checked: existingProduct === candidate.id }} style={styles.icon} disabled={!!busy}
@@ -795,14 +865,15 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
             {existingProduct === null && <>
               <Text style={{ color: colors.muted }}>Nombre del producto</Text>
               <TextInput accessibilityLabel="Nombre del producto" value={productName} onChangeText={setProductName}
-                maxLength={150} editable={!busy} style={[styles.input, styles.reviewInput, { backgroundColor: colors.surface, color: colors.text }]} />
+                maxLength={150} editable={!busy && productDraft?.status !== 'outcome_unknown' && productDraft?.status !== 'saving'} style={[styles.input, styles.reviewInput, { backgroundColor: colors.surface, color: colors.text }]} />
               <Text style={{ color: colors.muted }}>Precio de venta</Text>
               <TextInput accessibilityLabel="Precio de venta" value={productPrice} onChangeText={setProductPrice}
-                keyboardType="decimal-pad" editable={!busy} style={[styles.input, styles.reviewInput, { backgroundColor: colors.surface, color: colors.text }]} />
+                keyboardType="decimal-pad" editable={!busy && productDraft?.status !== 'outcome_unknown' && productDraft?.status !== 'saving'} style={[styles.input, styles.reviewInput, { backgroundColor: colors.surface, color: colors.text }]} />
             </>}
-            <PrimaryButton title="Confirmar" disabled={!!busy} onPress={confirmProduct} />
-          </> : !busy && history && activeThread && contextAttachment?.kind === 'photo' && <PrimaryButton title="Reintentar lectura"
-            onPress={() => { void run('Leyendo ficha técnica…', signal => prepareProduct(contextAttachment.photo, signal, history, activeThread.id, turns)); }} />}
+            {productDraft?.fields.description && <Text style={{color:colors.muted}}>{productDraft.fields.description}</Text>}
+            <PrimaryButton title={productDraft?.status === 'outcome_unknown' ? 'Verificar registro' : 'Confirmar'} disabled={!!busy || !productName.trim() || productPrice === ''} onPress={confirmProduct} />
+          </> : !busy && history && activeThread && (contextAttachment?.kind === 'photo' || stateful && productDraft) && <PrimaryButton title="Retomar producto"
+            onPress={() => { void run('Leyendo ficha técnica…', signal => prepareProduct(contextAttachment?.kind === 'photo' ? contextAttachment.photo : undefined, signal, history, activeThread.id, turns)); }} />}
         </View>}
         {reply?.action === 'catalog' && <View style={[styles.action, { borderColor: colors.border }]}>
           <Text style={{ color: colors.text }}>Importar a Mi catálogo</Text>
@@ -952,24 +1023,28 @@ export function AssistantConversation({ visible, token, historyScope, accountNam
               <Text style={{ color: colors.primary }}>{item.title}</Text>
             </Pressable>)}
         </View>}
-        {attachment && <View style={styles.row}>
-          {attachment.kind === 'photo'
-            ? <Image source={{ uri: photoUri(attachment) }} accessibilityLabel="Foto lista para enviar" style={styles.thumbnail} resizeMode="cover" />
-            : <Ionicons name="document-outline" color={colors.primary} size={20} />}
-          <Text numberOfLines={1} style={{ flex: 1, color: colors.text }}>{attachmentLabel(attachment)}</Text>
-          <Pressable accessibilityRole="button" accessibilityLabel="Quitar adjunto" disabled={!!busy} onPress={() => setAttachment(null)} style={styles.icon}>
-            <Ionicons name="close" color={colors.muted} size={21} />
-          </Pressable>
+        {attachment?.kind === 'photo' ? <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{height:92,flexGrow:0}}>
+          {assistantPhotoList(attachment.photo).map((photo,index)=><View key={photo.id} style={{alignItems:'center',marginRight:8}}>
+            <Image source={{uri:photo.uri}} accessibilityLabel={'Foto '+(index+1)+' lista para enviar'} style={[styles.thumbnail,{width:60,height:60}]} />
+            <Pressable accessibilityRole="button" accessibilityLabel={'Quitar foto '+(index+1)} disabled={!!busy} style={{minHeight:32,padding:6}} onPress={()=>{
+              const remaining=assistantPhotoList(attachment.photo).filter(p=>p.id!==photo.id);
+              setAttachment(remaining.length?{kind:'photo',photo:{scanId:createSupplierCatalogId(),base64:remaining[0].base64,photos:remaining}}:null);
+            }}><Text style={{color:colors.primary}}>Quitar {index+1}</Text></Pressable>
+          </View>)}
+        </ScrollView> : attachment && <View style={styles.row}>
+          <Ionicons name="document-outline" color={colors.primary} size={20}/>
+          <Text numberOfLines={1} style={{flex:1,color:colors.text}}>{attachmentLabel(attachment)}</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel="Quitar adjunto" disabled={!!busy} onPress={()=>setAttachment(null)} style={styles.icon}><Ionicons name="close" color={colors.muted} size={21}/></Pressable>
         </View>}
         <View style={styles.row}>
-          <Pressable accessibilityRole="button" accessibilityLabel="Adjuntar archivo o foto" disabled={!!busy || !!importReading || !history || !!pendingBusiness} onPress={() => setShowPicker(value => !value)} style={styles.icon}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Adjuntar archivo o foto" disabled={!!busy || !!importReading || !history || !!pendingBusiness || productUncertain} onPress={() => setShowPicker(value => !value)} style={styles.icon}>
             <Ionicons name="attach-outline" size={26} color={colors.primary} />
           </Pressable>
           <TextInput accessibilityLabel="Mensaje al asistente" placeholder="Escribe un mensaje" placeholderTextColor={colors.muted}
-            multiline maxLength={1000} editable={!busy && !importReading && importSaveUncertain !== activeImportId && !!history && !pendingBusiness} value={draft} onChangeText={text => { voice.cancel(); setDraft(text); }}
+            multiline maxLength={1000} editable={!busy && !productUncertain && !importReading && importSaveUncertain !== activeImportId && !!history && !pendingBusiness} value={draft} onChangeText={text => { voice.cancel(); setDraft(text); }}
             style={[styles.input, { backgroundColor: colors.background, color: colors.text }]} />
           <Pressable accessibilityRole="button" accessibilityLabel={voice.listening ? 'Terminar dictado del mensaje' : 'Dictar mensaje'}
-            disabled={!!busy || !!importReading || importSaveUncertain === activeImportId || !!pendingBusiness || !history || voice.processing || !voice.available} style={styles.icon}
+            disabled={!!busy || productUncertain || !!importReading || importSaveUncertain === activeImportId || !!pendingBusiness || !history || voice.processing || !voice.available} style={styles.icon}
             onPress={() => { Keyboard.dismiss(); void voice.dictate({ id: 'chat', maxLength: 1000, onResult: text => setDraft(previous => [previous.trim(), text].filter(Boolean).join(' ').slice(0, 1000)) }); }}>
             <Ionicons name={voice.listening ? 'stop-circle-outline' : 'mic-outline'} size={23} color={voice.listening ? colors.error : colors.primary} />
           </Pressable>

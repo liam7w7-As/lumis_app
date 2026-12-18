@@ -3,8 +3,7 @@ import { z } from 'zod';
 import { ApiError } from '../middlewares/errorHandler';
 import type { AuthRequest } from '../middlewares/requireAuth';
 import { assertAssistantBeta } from './assistantBeta';
-
-export type AssistantWrite = 'change_prices' | 'draft_quote' | 'draft_sale' | 'edit_quote' | 'edit_sale' | 'convert_quote' | 'add_payment' | 'delivery' | 'receive_lot' | 'edit_inventory' | 'import_products';
+export type AssistantWrite = 'change_prices' | 'draft_quote' | 'draft_sale' | 'edit_quote' | 'edit_sale' | 'convert_quote' | 'add_payment' | 'delivery' | 'receive_lot' | 'edit_inventory' | 'import_products' | 'create_product' | 'edit_supplier';
 type Actor = { businessId: number; userId: number };
 
 export async function assistantWriteId(req: AuthRequest, connection: PoolConnection, task: AssistantWrite) {

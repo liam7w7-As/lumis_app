@@ -84,7 +84,9 @@ export interface CatalogSetArtOperation {
 
 export interface CatalogSaveUnitOperation { id: string; kind: 'save-unit'; name: string }
 export interface CatalogSaveCostingOperation { id: string; kind: 'save-costing'; costing: ProductionCostDraft }
-export type CatalogOperation = CatalogSaveProductOperation | CatalogAddLotOperation | CatalogSetArtOperation | CatalogSaveUnitOperation | CatalogSaveCostingOperation;
+export interface CatalogEditSupplierOperation { id: string; kind: 'edit-supplier'; supplier: CatalogSupplier; expected: CatalogSupplier }
+export interface CatalogChangeLotSupplierOperation { id: string; kind: 'change-lot-supplier'; lotId: string; previousSupplierId: string; supplierId: string; supplier?: CatalogSupplier }
+export type CatalogOperation = CatalogSaveProductOperation | CatalogAddLotOperation | CatalogSetArtOperation | CatalogSaveUnitOperation | CatalogSaveCostingOperation | CatalogEditSupplierOperation | CatalogChangeLotSupplierOperation;
 
 export const CATALOG_LIMITS = {
   photoBytes: 500000,

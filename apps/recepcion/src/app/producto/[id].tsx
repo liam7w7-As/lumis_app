@@ -22,7 +22,7 @@ export default function CatalogProductRoute() {
     : undefined;
   return <CatalogDetailScreen key={product.id} user={snapshot.user} product={product}
     category={catalog.categories.find(category => category.id === product.categoryId)}
-    lots={catalog.lots} suppliers={catalog.suppliers} renderPhoto={renderCatalogPhoto} statusNotice={statusNotice} onBack={back}
+    lots={catalog.lots} suppliers={catalog.suppliers} renderPhoto={renderCatalogPhoto} statusNotice={statusNotice} onBack={back} onSupplierChange={admin ? enqueue : undefined}
     loadPhoto={loadPhoto} onSetArt={done => enqueue({ id: createCatalogId(), kind: 'set-art', productId: product.id, done })}
     onEdit={admin ? () => router.push({ pathname: '/producto-formulario', params: { id } }) : undefined}
     onAddLot={admin ? () => router.push({ pathname: '/producto-lote', params: { id } }) : undefined} />;

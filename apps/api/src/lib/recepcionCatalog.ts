@@ -278,6 +278,25 @@ export async function syncRecepcionCatalog(user: RecepcionUser, operation: Catal
       throw new ApiError(403, 'Solo un administrador de Recepción puede realizar esta acción.');
     }
     if (!await claimOperation(connection, actor, operation)) return;
+    if (operation.kind === 'edit-supplier') {
+      const [[current]] = await connection.query<RowDataPacket[]>('SELECT id,name,phone,nit,address,contact FROM recepcion_suppliers WHERE business_id=? AND id=? FOR UPDATE', [actor.businessId, operation.supplier.id]);
+      if (!current) throw notFound('El proveedor no está disponible en tu empresa.');
+      if (Object.entries(operation.expected).some(([key, value]) => current[key] !== value)) throw conflict('Los datos del proveedor cambiaron. Actualiza la ficha y vuelve a revisar tu cambio.');
+      const next = operation.supplier;
+      await connection.execute('UPDATE recepcion_suppliers SET name=?,phone=?,nit=?,address=?,contact=? WHERE business_id=? AND id=?',
+        [next.name,next.phone,next.nit,next.address,next.contact,actor.businessId,next.id]);
+      if (auditLot) await auditLot(connection);
+      return;
+    }
+    if (operation.kind === 'change-lot-supplier') {
+      const [[lot]] = await connection.query<RowDataPacket[]>('SELECT id,supplier_id FROM recepcion_lots WHERE business_id=? AND id=? FOR UPDATE', [actor.businessId,operation.lotId]);
+      if (!lot) throw notFound('El lote no está disponible en tu empresa.');
+      if (lot.supplier_id !== operation.previousSupplierId) throw conflict('El proveedor del lote cambió. Actualiza la ficha antes de confirmar.');
+      await ensureSupplier(connection,actor.businessId,operation.supplierId,operation.supplier);
+      await connection.execute('UPDATE recepcion_lots SET supplier_id=? WHERE business_id=? AND id=?', [operation.supplierId,actor.businessId,operation.lotId]);
+      if (auditLot) await auditLot(connection);
+      return;
+    }
     if (operation.kind === 'save-unit') {
       await saveUnits(connection, actor.businessId, [operation.name]);
       return;

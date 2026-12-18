@@ -71,13 +71,15 @@ receptionModuleRouter.post('/catalog/sync', async (req: AuthRequest, res, next) 
     const operation = catalogOperation.parse(req.body);
     const authorization = catalogAuthorization(req, member, operation);
     const assistant = req.get('X-Lumis-Assistant-Task');
-    if (assistant && operation.kind !== 'add-lot') throw badRequest('Solo se puede confirmar un lote de Recepción en esta acción.');
+    const task = operation.kind === 'add-lot' ? 'receive_lot' :
+      operation.kind === 'edit-supplier' || operation.kind === 'change-lot-supplier' ? 'edit_supplier' : undefined;
+    if (assistant && (!task || assistant !== task)) throw badRequest('La confirmación corresponde a otra acción.');
     const check = async (connection: PoolConnection) => {
-      if (assistant && await assistantWriteId(req, connection, 'receive_lot') !== operation.id) throw badRequest('La confirmación corresponde a otro lote.');
+      if (assistant && await assistantWriteId(req, connection, task!) !== operation.id) throw badRequest('La confirmación corresponde a otra operación.');
       return authorization.check(connection);
     };
-    const audit = assistant && operation.kind === 'add-lot' ? (connection: PoolConnection) => auditAssistantWrite(connection,
-      { businessId: req.businessId!, userId: req.userId! }, operation.id, 'receive_lot', operation.lot) : undefined;
+    const audit = assistant ? (connection: PoolConnection) => auditAssistantWrite(connection,
+      { businessId: req.businessId!, userId: req.userId! }, operation.id, task!, operation) : undefined;
     res.json({ ...await syncRecepcionCatalog(catalogUser(member), operation, check, audit), role: authorization.role });
   } catch (error) { next(error); }
 });

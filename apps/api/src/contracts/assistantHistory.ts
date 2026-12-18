@@ -5,6 +5,9 @@ export const ASSISTANT_HISTORY_LIMIT = 20;
 export const ASSISTANT_TURN_LIMIT = 40;
 export const ASSISTANT_MEMORY_LIMIT = 1800;
 export type AssistantMemory = {
+  selectedPhotoIndex?: number;
+  productDraft?: import('./assistantState').AssistantProductDraft;
+  lastExecution?: import('./assistantState').AssistantExecutionState;
   importId?: string;
   selectedInventory?: AssistantInventoryReference[];
   lastInventory?: { source: 'articles' | 'reception' | 'supplier_catalog' | 'all' | null; query: string | null; message: string;

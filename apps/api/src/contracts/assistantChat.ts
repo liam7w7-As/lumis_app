@@ -8,7 +8,7 @@ import type { AssistantImportIntent } from './assistantImport';
 export type AssistantAttachmentKind = 'photo' | 'pdf' | 'excel';
 export type AssistantChatTurn = { role: 'user' | 'assistant'; text: string };
 export const assistantTaskKinds = ['find_products', 'change_prices', 'draft_quote', 'find_sales', 'add_payment',
-  'delivery', 'receive_lot', 'dashboard', 'compare_catalog', 'find_quotes', 'draft_sale', 'edit_quote', 'edit_sale', 'convert_quote', 'product_sheet', 'find_inventory', 'edit_inventory'] as const;
+  'delivery', 'receive_lot', 'dashboard', 'compare_catalog', 'find_quotes', 'draft_sale', 'edit_quote', 'edit_sale', 'convert_quote', 'product_sheet', 'find_inventory', 'edit_inventory', 'edit_supplier'] as const;
 export type AssistantTask = {
   kind: typeof assistantTaskKinds[number];
   query?: string | null;
@@ -25,8 +25,11 @@ export type AssistantTask = {
   document?: AssistantDocumentIntent | null;
   sheet?: AssistantProductSheetIntent | null;
   inventory?: AssistantInventoryIntent | null;
+  supplier?: import('./assistantSupplier').AssistantSupplierIntent | null;
 };
 export type AssistantChatReply = {
+  product?: import('./assistantState').AssistantProductFields;
+  photoIndex?: number;
   fileImport?: AssistantImportIntent;
   nextSteps?: AssistantWorkflowStep[];
   cancelTask?: boolean;

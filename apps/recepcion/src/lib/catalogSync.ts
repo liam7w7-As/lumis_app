@@ -55,6 +55,16 @@ function overlay(remote: CatalogSnapshot, operations: readonly CatalogOperation[
   const costings = indexRecords(remote.costings ?? []);
 
   for (const operation of operations) {
+    if (operation.kind === 'edit-supplier') {
+      suppliers.set(operation.supplier.id, operation.supplier);
+      continue;
+    }
+    if (operation.kind === 'change-lot-supplier') {
+      if (operation.supplier) suppliers.set(operation.supplier.id, operation.supplier);
+      const lot = lots.get(operation.lotId);
+      if (lot) lots.set(lot.id, { ...lot, supplierId: operation.supplierId });
+      continue;
+    }
     if (operation.kind === 'save-unit') {
       if (!units.has(catalogUnitKey(operation.name))) units.set(catalogUnitKey(operation.name), operation.name);
       continue;

@@ -52,6 +52,7 @@ export function createApp(options: { quoteImageReader?: QuoteImageReader; recept
   app.use('/api/assistant/imports', express.json({ limit: '6mb' }));
   app.use('/api/voice', express.json({ limit: '2mb' }));
   app.use(['/api/modules/recepcion/catalog/sync', '/api/recepcion/catalog/sync'], express.json({ limit: '5mb' }));
+  app.use(['/api/assistant/chat', '/api/assistant/product-sheet', '/api/modules/recepcion/scan'], express.json({ limit: '5mb' }));
   app.use(express.json({ limit: '1mb' }));
   app.use('/api', requestShapeLimits);
   app.use('/api', offlineSync);

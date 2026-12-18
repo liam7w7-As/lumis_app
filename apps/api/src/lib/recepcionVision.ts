@@ -69,7 +69,7 @@ async function readProductImage(image: VisionImage, allowProductPhoto: boolean):
       (allowProductPhoto
         ? 'Extrae datos técnicos y cifras solo si son legibles. Si no hay ficha, limita el nombre y descripción a lo claramente visible. '
         : 'Extrae solo texto y cifras que sean legibles y pertenezcan al producto. No inventes nombres, categorías, unidades, características, proveedores, cantidades, precios ni márgenes. ') +
-      'Si hay varios productos distintos, no los mezcles: devuelve el que sea el tema principal de la ficha. Conserva modelos, potencias y decimales exactamente. ' +
+      'Puede haber varias fotos de vistas complementarias del MISMO producto; reúne sus datos sin duplicarlos y respeta correcciones externas del usuario. Si hay varios productos distintos, no los mezcles: devuelve el que sea el tema principal de la ficha. Conserva modelos, potencias y decimales exactamente. ' +
       'Si un dato no aparece o es ambiguo, devuelve null. Usa arreglos vacíos si no hay acabados, tamaños, medidas genéricas o tonos. ' +
       'unit es únicamente la unidad comercial de venta o recepción explícita, como pieza, caja, metro, kg o litro. Si no se indica, unit es null. ' +
       'No uses la unidad de una característica técnica para rellenar unit ni para deducir la cantidad recibida; una potencia en W no significa que el producto se venda por W. ' +

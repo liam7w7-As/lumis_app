@@ -15,6 +15,7 @@ import { buildCatalogTechnicalSheet } from '../lib/catalogTechnicalSheet';
 import { Button, colors, factorFor, Field, Notice, Page, Title } from './ReceptionScreens';
 import { fonts, layout, shape } from './designTokens';
 import { Icon, IconButton, usePressMotion } from './LumisPresentation';
+import { SupplierLotEditor } from './SupplierLotEditor';
 
 export { LotFormScreen, ProductFormScreen } from './CatalogForms';
 export type { RenderCatalogPhoto } from './catalogUi';
@@ -186,8 +187,7 @@ export function CatalogListScreen({ user, catalog, loading, syncing, online, pen
     </SafeAreaView>
   );
 }
-
-export function CatalogDetailScreen({ user, product, category, lots, suppliers, renderPhoto, statusNotice, onBack, onEdit, onAddLot, onSetArt, loadPhoto }: {
+export function CatalogDetailScreen({ user, product, category, lots, suppliers, renderPhoto, statusNotice, onBack, onEdit, onAddLot, onSetArt, loadPhoto, onSupplierChange }: {
   user: ReceptionUser;
   product: CatalogProduct;
   category?: CatalogCategory;
@@ -199,6 +199,7 @@ export function CatalogDetailScreen({ user, product, category, lots, suppliers, 
   onEdit?: () => void;
   onAddLot?: () => void;
   onSetArt?: (done: boolean) => Promise<void>;
+  onSupplierChange?: (operation: import('../lib/catalogTypes').CatalogOperation) => Promise<void>;
   loadPhoto?: (productId: string, version: string) => Promise<string | null>;
 }) {
   const formatAmount = useReceptionMoney();
@@ -256,6 +257,7 @@ export function CatalogDetailScreen({ user, product, category, lots, suppliers, 
               <Heading scale={scale}>{lot.receivedOn.split('-').reverse().join('/')}</Heading>
               <Muted scale={scale}>{supplierNames.get(lot.supplierId) ?? 'Proveedor sin nombre'}</Muted>
               <Text style={[styles.lotAmount, { fontSize: 16 * scale }]}>{formatQuantity(lot.quantity)} {lot.unit ?? product.unit ?? 'Unidad'} × {formatAmount(lot.unitCost)}</Text>
+              {onSupplierChange && host.allows('writeCatalog') && <SupplierLotEditor lot={lot} suppliers={suppliers} scale={scale} onSave={onSupplierChange} />}
             </View>
           ))}
         </Card>

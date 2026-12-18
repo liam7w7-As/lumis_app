@@ -1,3 +1,4 @@
+import { prepareAssistantSupplier } from './assistantSuppliers';
 import type { AssistantTask } from '../../../api/src/contracts/assistantChat';
 import type { SupplierCatalogItemInput, SupplierCatalogSnapshot } from '../../../api/src/contracts/supplierCatalog';
 import { calculateProductPpp, type CatalogAddLotOperation, type CatalogSnapshot } from '../../../recepcion/src/lib/catalogTypes';
@@ -21,6 +22,7 @@ type SalePage = { sales: SaleMatch[]; count: number; sold: number; receivable: n
 export type AssistantDocument = { kind: 'sale' | 'quote' | 'delivery'; id: number; label: string; preview?: boolean };
 export type PriceChange = { id: number; previous: number; price: number };
 export type AssistantWrite =
+  | { kind: 'edit_supplier'; operation: import('../../../recepcion/src/lib/catalogTypes').CatalogEditSupplierOperation | import('../../../recepcion/src/lib/catalogTypes').CatalogChangeLotSupplierOperation }
   | { kind: 'edit_inventory'; changes: AssistantInventoryChange[] }
   | { kind: 'change_prices'; changes: PriceChange[] }
   | ({ kind: 'draft_quote' } & AssistantCreateDocument)
@@ -109,6 +111,7 @@ export async function prepareAssistantBusinessTask(task: AssistantTask, options:
   };
 
   switch (task.kind) {
+    case 'edit_supplier': return admin ? prepareAssistantSupplier(task.supplier, read, createId) : { message: 'Solo el administrador puede editar proveedores.' };
     case 'find_inventory': case 'edit_inventory': return prepareAssistantInventoryTask(task, { read, admin, money: format, page, photoBase64: options.sheetPhoto?.base64 });
     case 'product_sheet': return prepareAssistantProductSheet(task, read, selected, options.sheetPhoto);
     case 'find_quotes': case 'draft_sale': case 'edit_quote': case 'edit_sale': case 'convert_quote':

@@ -101,7 +101,18 @@ export const catalogOperation = z.discriminatedUnion('kind', [
   z.object({ id: catalogId, kind: z.literal('set-art'), productId: catalogId, done: z.boolean() }).strict(),
   z.object({ id: catalogId, kind: z.literal('save-unit'), name: catalogUnit }).strict(),
   z.object({ id: catalogId, kind: z.literal('save-costing'), costing: recepcionCostingSchema }).strict(),
+  z.object({ id: catalogId, kind: z.literal('edit-supplier'), supplier, expected: supplier }).strict(),
+  z.object({ id: catalogId, kind: z.literal('change-lot-supplier'), lotId: catalogId, previousSupplierId: catalogId,
+    supplierId: catalogId, supplier: supplier.optional() }).strict(),
 ]).superRefine((operation, context) => {
+  if (operation.kind === 'edit-supplier') {
+    if (operation.supplier.id !== operation.expected.id) context.addIssue({ code: 'custom', message: 'El proveedor no corresponde a los datos revisados.' });
+    return;
+  }
+  if (operation.kind === 'change-lot-supplier') {
+    if (operation.supplier && operation.supplier.id !== operation.supplierId) context.addIssue({ code: 'custom', message: 'El nuevo proveedor no corresponde al lote.' });
+    return;
+  }
   if (operation.kind === 'set-art' || operation.kind === 'save-unit' || operation.kind === 'save-costing') return;
   const newLot = operation.kind === 'add-lot' ? operation.lot : operation.firstLot;
   if (operation.supplier && operation.supplier.id !== newLot?.supplierId) {

@@ -1,3 +1,5 @@
+import { searchReceptionSuppliers } from '../lib/assistantSupplier';
+import { supplierSearchInput } from '../lib/assistantSupplierSchema';
 import { Router } from 'express';
 import type { RowDataPacket } from 'mysql2/promise';
 import { z } from 'zod';
@@ -29,6 +31,9 @@ assistantBusinessRouter.use(async (req: AuthRequest, _res, next) => {
 });
 assistantBusinessRouter.use(assistantProductSheetRouter);
 assistantBusinessRouter.use(assistantInventoryRouter);
+assistantBusinessRouter.get('/reception-suppliers', async (req: AuthRequest, res, next) => {
+  try { const { query } = supplierSearchInput.parse(req.query); res.json(await searchReceptionSuppliers({userId:req.userId!,businessId:req.businessId!}, query)); } catch (e) { next(e); }
+});
 
 assistantBusinessRouter.get('/receipts/:id', async (req: AuthRequest, res, next) => {
   try {

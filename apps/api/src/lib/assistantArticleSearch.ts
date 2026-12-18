@@ -14,6 +14,7 @@ export type AssistantArticleSearchResult = {
     description: string | null; stock: number; marca: string | null; procedencia: string | null }[];
 };
 export type AssistantChatTools = {
+  searchSuppliers?(query: string): Promise<Awaited<ReturnType<typeof import('./assistantSupplier').searchReceptionSuppliers>>>;
   readImport?(page: number, query: string): Promise<import('../contracts/assistantImport').AssistantImportReview>;
   searchArticles(input: AssistantArticleSearchInput): Promise<AssistantArticleSearchResult>;
   searchProducts?(input: AssistantInventorySearch): Promise<AssistantInventoryPage>;

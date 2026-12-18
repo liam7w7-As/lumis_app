@@ -11,6 +11,7 @@ import { sampleProductSheet } from './productSheetFixtures';
 import * as workflowTools from '../../apps/mobile/src/lib/assistantWorkflow';
 import * as inventoryContracts from '../../apps/api/src/contracts/assistantInventory';
 import * as importStatus from '../../apps/mobile/src/assistantImport/status';
+import * as assistantState from '../../apps/api/src/contracts/assistantState';
 
 test('el asistente envía fotos y recupera el historial por cuenta con contexto corto', async t => {
   class TestApiError extends Error {
@@ -18,7 +19,9 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
   }
   let businessTools: AssistantBusinessTools | undefined;
   let appearance = 'mascot';
-  let historySync = false;
+  let historySync = false, stateful = false;
+  let pickedPhotos: string[] | undefined, productReads=0, productWrites=0, loseProductResponse=false;
+  const productReceipts=new Map<string,unknown>();
   let fileImports = false, pickedFiles = 0, importWrites = 0;
   let importResponse: any;
   let voiceTarget: { onResult(text: string): void } | undefined;
@@ -67,7 +70,14 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
       (title: string, message: string) => { notices.push({ kind, title, message }); }])) },
     '../../../recepcion/src/lib/useVoiceDictation': { useVoiceDictation: () => ({ available: true, listening: null, processing: false,
       message: null, cancel() {}, dismissMessage() {}, dictate: async (target: typeof voiceTarget) => { voiceTarget = target; } }) },
-    '../../../recepcion/src/lib/catalogPhoto': { pickCatalogPhoto: async () => photo },
+    '../../../recepcion/src/lib/catalogPhoto': { pickCatalogPhotos: async () => pickedPhotos ?? [photo] },
+    '../../../api/src/contracts/assistantState': assistantState,
+    '../lib/assistantPhotos': {
+      assistantPhotoList: (group: any) => group.photos ?? [{ id:group.scanId,uri:'file:///photo.jpg',base64:group.base64 }],
+      storeAssistantPhotos: async (photos: string[]) => ({ scanId:String(++id),base64:photos[0],photos:photos.map(base64=>({id:String(++id),uri:'file:///photo.jpg',base64})) }),
+      storedAssistantPhotos: (group: any) => ({ scanId:group.scanId,photos:group.photos.map(({id,uri}:any)=>({id,uri})) }),
+      restoreAssistantPhotos: async (group: any) => ({ ...group,base64:photo,photos:group.photos.map((p:any)=>({...p,base64:photo})) }),
+    },
     '../../../api/src/contracts/assistantChat': { assistantFirstName },
     '../../../api/src/contracts/assistantInventory': inventoryContracts,
     '../theme/ThemeContext': { useTheme: () => ({ colors: { primary: '#7355ff' } }) },
@@ -84,7 +94,13 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
         if (options.method === 'PATCH') importResponse = { ...importResponse, revision: importResponse.revision + 1, settings: { ...importResponse.settings, ...options.body.intent.settings } };
         return { data: importResponse };
       }
-      if (path.endsWith('/product-sheet')) return { data: {} };
+      if (path.endsWith('/product-sheet')) { productReads++; return { data: {} }; }
+      if (path.endsWith('/products') && options.body.operationId) {
+        if(options.body.preview) return {data:{state:'review',name:options.body.name,price:options.body.price,candidates:[],fields:{name:options.body.name,price:options.body.price,purchasePrice:options.body.purchasePrice}}};
+        if(!productReceipts.has(options.body.operationId)) {productWrites++;productReceipts.set(options.body.operationId,{state:'saved',product:{id:3,name:options.body.name,price:options.body.price}});}
+        if(loseProductResponse) {loseProductResponse=false;throw new TestApiError(0,'Se perdió la respuesta del registro.','TIMEOUT');}
+        return {data:productReceipts.get(options.body.operationId)};
+      }
       if (path.endsWith('/products')) return { data: options.body.preview
         ? { state: 'review', name: 'Plafón', price: 12, candidates: [] }
         : { state: 'saved', product: { id: 1, name: 'Plafón' } } };
@@ -123,7 +139,7 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
   const render = () => {
     cursor = 0;
     const tree = exports.AssistantConversation({ visible: true, token: 'local', historyScope: scope, accountName: 'Ana Pérez', businessTools, fileImports, onThreadChange() {},
-      appearance, historySync, onAppearanceChange: async (mode: string) => {
+      appearance, historySync, stateful, onAppearanceChange: async (mode: string) => {
         await (modules['../lib/assistantHistory'] as any).saveAssistantAppearance(scope, mode);
         appearance = mode;
       } });
@@ -146,15 +162,15 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
   find('Adjuntar archivo o foto').props.onPress();
   nodes(render()).find(node => node.type === 'Pressable' && node.props.children?.props?.children === 'Galería').props.onPress();
   await settle();
-  assert.ok(find('Foto lista para enviar'));
+  assert.ok(find('Foto 1 lista para enviar'));
   assert.equal(find('Enviar mensaje').props.disabled, false);
   find('Enviar mensaje').props.onPress();
   await settle();
   assert.equal(requests[0].photoBase64, photo);
   assert.equal(requests[0].attachment, 'photo');
   assert.equal(requests[0].turns[0].text, 'Te envío esta foto.');
-  assert.equal(find('Foto lista para enviar'), undefined);
-  assert.ok(find('Foto enviada'));
+  assert.equal(find('Foto 1 lista para enviar'), undefined);
+  assert.ok(find('Foto enviada 1'));
   find('Mensaje al asistente').props.onChangeText('Esa es');
   find('Enviar mensaje').props.onPress();
   await settle();
@@ -169,8 +185,8 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
 
   await remount();
   assert.match(JSON.stringify(render()), /Veo la foto, Ana\./);
-  assert.equal(find('Foto enviada'), undefined);
-  assert.match(JSON.stringify(render()), /Foto del producto/);
+  assert.ok(find('Foto enviada 1'));
+  assert.match(JSON.stringify(render()), /fotos adjuntas/);
   for (const text of ['Sigue', 'Continúa', '¿Qué recuerdas?']) {
     find('Mensaje al asistente').props.onChangeText(text);
     find('Enviar mensaje').props.onPress();
@@ -600,4 +616,30 @@ test('el asistente envía fotos y recupera el historial por cuenta con contexto 
   assert.equal(notices.at(-1)?.title, 'Productos guardados');
   const attempts = requests.filter(body => body.operationId);
   assert.equal(attempts.at(-1).operationId, attempts.at(-2).operationId);
+
+  stateful=true; historySync=false; businessTools=undefined; fileImports=false;
+  pickedPhotos=[photo,photo]; chatOverride={text:'Revisa los datos antes de confirmar.',action:'product',exportPdf:false,pricing:null,product:{name:'Makawa MK-0070',price:90,purchasePrice:30}};
+  await remount('company-new:stateful');
+  find('Adjuntar archivo o foto').props.onPress();
+  nodes(render()).find(node=>node.type==='Pressable' && node.props.children?.props?.children==='Galería').props.onPress();await settle();
+  assert.ok(find('Foto 2 lista para enviar'));
+  const readsBefore=productReads;
+  find('Mensaje al asistente').props.onChangeText('Crea este producto con estas dos fotos.');find('Enviar mensaje').props.onPress();await settle();await settle();
+  assert.equal(productReads,readsBefore+1);
+  assert.equal(requests.findLast(body=>body.stateful)?.photos.length,2);
+  assert.equal(productWrites,0);
+  chatOverride={...chatOverride,product:{name:'Makawa corregido',price:120}};
+  find('Mensaje al asistente').props.onChangeText('Mejor pon Makawa corregido y venta 120.');find('Enviar mensaje').props.onPress();await settle();await settle();
+  assert.equal(productReads,readsBefore+1,'Corregir el borrador no consume otro escaneo.');
+  loseProductResponse=true;
+  nodes(render()).find(node=>node.props.title==='Confirmar').props.onPress();await settle();await settle();
+  const submitted=requests.findLast(body=>body.operationId && !body.preview);
+  assert.equal(submitted.price,120);assert.equal(submitted.purchasePrice,30);assert.equal(productWrites,1);
+  assert.ok(nodes(render()).some(node=>node.props.title==='Verificar registro'));
+  await remount();await settle();
+  nodes(render()).find(node=>node.props.title==='Retomar producto').props.onPress();await settle();
+  nodes(render()).find(node=>node.props.title==='Verificar registro').props.onPress();await settle();await settle();
+  assert.equal(productWrites,1);
+  assert.equal(requests.findLast(body=>body.operationId && !body.preview).operationId,submitted.operationId);
+  assert.match(JSON.stringify(render()),/Producto registrado: Makawa corregido/);
 });

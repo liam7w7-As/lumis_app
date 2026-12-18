@@ -20,8 +20,8 @@ export default function ReceptionProductRoute() {
     : 'Sin conexión. Los cambios guardados se enviarán al volver internet.' : undefined;
   return <CatalogDetailScreen key={product.id} user={snapshot.user} product={product}
     category={catalog.categories.find(category => category.id === product.categoryId)}
-    lots={catalog.lots} suppliers={catalog.suppliers} renderPhoto={renderCatalogPhoto} statusNotice={statusNotice}
-    onBack={back} loadPhoto={loadPhoto}
+    lots={catalog.lots} suppliers={catalog.suppliers} renderPhoto={renderCatalogPhoto} statusNotice={error || statusNotice}
+    onBack={back} loadPhoto={loadPhoto} onSupplierChange={session.permissions.writeCatalog ? enqueue : undefined}
     onSetArt={session.permissions.markArt ? done => enqueue({ id: createCatalogId(), kind: 'set-art', productId: product.id, done }) : undefined}
     onEdit={session.permissions.writeCatalog ? () => router.push({ pathname: '/recepcion/producto-formulario', params: { id } }) : undefined}
     onAddLot={session.permissions.writeCatalog ? () => router.push({ pathname: '/recepcion/producto-lote', params: { id } }) : undefined} />;
