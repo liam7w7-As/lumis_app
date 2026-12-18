@@ -16,6 +16,7 @@
     "build:admin": "npm run build --workspace=apps/admin",
     "dev:web": "npm run dev --workspace=apps/web",
     "build:web": "npm run build --workspace=apps/web",
+    "compile-lumis-web": "node apps/web/scripts/build.cjs",
     "start:web": "npm run start --workspace=apps/web",
     "test:web": "npm run test --workspace=apps/web",
     "lint": "npm run lint --workspaces --if-present",
