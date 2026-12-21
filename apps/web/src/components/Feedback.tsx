@@ -1,13 +1,17 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Icon } from './Icon';
+import { GuideHelpButton, useTutorialSurface } from '../tutorials/TutorialProvider';
+import type { WebGuideKey } from '../tutorials/guides';
+import { VoiceModalSurface, ReceptionVoiceDock } from './voice/ReceptionVoice';
 type Notice = { title: string; message: string; tone?: 'error' | 'success' | 'info'; action?: () => Promise<void>; actionLabel?: string; onClose?: () => void };
 const Context = createContext<{ show(notice: Notice): void } | null>(null);
-export function Modal({ title, children, onClose, busy = false, footer }: { title: string; children: ReactNode; onClose(): void; busy?: boolean; footer?: ReactNode }) {
+export function Modal({ title, children, onClose, busy = false, footer, guide }: { title: string; children: ReactNode; onClose(): void; busy?: boolean; footer?: ReactNode; guide?: WebGuideKey }) {
   const ref = useRef<HTMLDialogElement>(null), id = useId();
+  useTutorialSurface(id, guide, ref);
   useEffect(() => { const dialog = ref.current; dialog?.showModal(); return () => dialog?.close(); }, []);
   return <dialog ref={ref} className="modal" aria-labelledby={id} onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
-    <header className="modal-head"><h2 id={id}>{title}</h2><button type="button" className="icon-button" aria-label="Cerrar ventana" disabled={busy} onClick={onClose}><Icon name="close" /></button></header>
-    <div className="modal-body">{children}</div>{footer && <footer className="modal-actions">{footer}</footer>}
+    <header className="modal-head"><h2 id={id}>{title}</h2><div className="header-actions">{guide && <GuideHelpButton />}<button type="button" className="icon-button" aria-label="Cerrar ventana" disabled={busy} onClick={onClose}><Icon name="close" /></button></div></header>
+    <VoiceModalSurface id={id} /><div className="modal-body">{children}</div><ReceptionVoiceDock surface={id} />{footer && <footer className="modal-actions">{footer}</footer>}
   </dialog>;
 }
 export function FeedbackProvider({ children }: { children: ReactNode }) {

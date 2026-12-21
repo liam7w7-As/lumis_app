@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { router } from "expo-router";
+import { useEffect, useState } from "react";
+import { router, useLocalSearchParams } from "expo-router";
 import { useWorkspace } from "../context/WorkspaceContext";
 import { useResource } from "../lib/useResource";
 import {
@@ -24,27 +24,33 @@ import { CommerceItems } from "./CommerceItems";
 import { ClientPicker, ItemPicker } from "./CommercePickers";
 import { DocumentOptions, blankOptions } from "./DocumentOptions";
 import { QuoteScan } from "./QuoteScan";
+import { useFormDraft, FormDraftStatus, draftField } from './FormDraft';
 
 export function NewDocument({ kind }: { kind: Kind }) {
+  const { tutorial } = useLocalSearchParams<{ tutorial?: string }>();
   const { request, user, business, policy, licenseStore } = useWorkspace(),
     feedback = useFeedback();
-  const [lines, setLines] = useState<Line[]>([]),
-    [client, setClient] = useState<DocumentClientDetails | null>(null),
-    [clientId, setClientId] = useState<number | null>(null),
-    [branch, setBranch] = useState(""),
-    [agent, setAgent] = useState(""),
-    [day, setDay] = useState(() => dateInput(new Date().toISOString())),
-    [options, setOptions] = useState(blankOptions),
-    [method, setMethod] = useState<SaleMetodoPago>("efectivo"),
-    [initial, setInitial] = useState(""),
-    [paymentNote, setPaymentNote] = useState(""),
-    [transfer, setTransfer] = useState(""),
-    [picker, setPicker] = useState<"client" | "item" | null>(null),
+  const [savedForm, setSavedForm, draft] = useFormDraft('document.' + kind, () => ({
+    lines: [] as Line[], client: null as DocumentClientDetails | null, clientId: null as number | null,
+    branch: '', agent: '', day: dateInput(new Date().toISOString()), options: blankOptions(),
+    method: 'efectivo' as SaleMetodoPago, initial: '', paymentNote: '', transfer: '', createdAt: new Date().toISOString(),
+  }));
+  const [lines, setLines] = draftField(savedForm, setSavedForm, 'lines');
+  const [client, setClient] = draftField(savedForm, setSavedForm, 'client');
+  const [clientId, setClientId] = draftField(savedForm, setSavedForm, 'clientId');
+  const [branch, setBranch] = draftField(savedForm, setSavedForm, 'branch');
+  const [agent, setAgent] = draftField(savedForm, setSavedForm, 'agent');
+  const [day, setDay] = draftField(savedForm, setSavedForm, 'day');
+  const [options, setOptions] = draftField(savedForm, setSavedForm, 'options');
+  const [method, setMethod] = draftField(savedForm, setSavedForm, 'method');
+  const [initial, setInitial] = draftField(savedForm, setSavedForm, 'initial');
+  const [paymentNote, setPaymentNote] = draftField(savedForm, setSavedForm, 'paymentNote');
+  const [transfer, setTransfer] = draftField(savedForm, setSavedForm, 'transfer');
+  const { createdAt } = savedForm;
+  const [picker, setPicker] = useState<"client" | "item" | null>(tutorial === 'clients' ? 'client' : tutorial === 'products' ? 'item' : null),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
-  const operation = useRef({ body: "", id: "" });
   const [scanOpen, setScanOpen] = useState(false);
-  const [createdAt] = useState(() => new Date().toISOString());
   const lookups = useResource(async (signal) => {
     const [agents, branches, number] = await Promise.all([
       request<{ agents: Agent[] }>("/api/agents", { signal }),
@@ -63,16 +69,16 @@ export function NewDocument({ kind }: { kind: Kind }) {
     currency = business?.moneda || "Bs.";
   useEffect(() => {
     const warn = (e: BeforeUnloadEvent) => {
-      if (lines.length || client) {
+      if (draft.error && draft.dirty) {
         e.preventDefault();
         e.returnValue = "";
       }
     };
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [lines.length, client]);
+  }, [draft.error, draft.dirty]);
   const back = () => {
-    if (!lines.length && !client) {
+    if (!draft.error) {
       router.push(screenPath(kind));
       return;
     }
@@ -117,19 +123,17 @@ export function NewDocument({ kind }: { kind: Kind }) {
           throw Error("El abono inicial debe ser mayor a 0, o deja el campo vacío.");
         if (amount > total) throw Error("El abono inicial no puede superar el total.");
       }
-      const encoded = JSON.stringify(body);
-      if (operation.current.body !== encoded)
-        operation.current = { body: encoded, id: crypto.randomUUID() };
       const { data } = await request<{
         quote?: { id: number };
         sale?: { id: number };
       }>(basePath(kind), {
         method: "POST",
         body,
-        operationId: operation.current.id,
+        operationId: draft.operation(basePath(kind), body),
       });
       const id = data.quote?.id ?? data.sale?.id;
       if (!id) throw Error("El servidor no confirmó el documento guardado.");
+      draft.clear();
       void licenseStore.refresh();
       router.replace(`${screenPath(kind)}/${id}${preview ? "/preview" : ""}`);
     } catch (cause) {
@@ -168,6 +172,7 @@ export function NewDocument({ kind }: { kind: Kind }) {
           {busy ? "Guardando…" : "Guardar"}
         </button>
       </PageHeader>
+      <FormDraftStatus draft={draft} disabled={busy} />
       <div className="document-meta-line">
         <label className="date-field">
           Fecha{" "}

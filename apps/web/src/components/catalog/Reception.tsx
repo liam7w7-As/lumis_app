@@ -35,6 +35,7 @@ import {
   receptionBase,
   type ApplyReception,
 } from "./ReceptionForms";
+import { ReceptionVoiceProvider, ReceptionVoiceSettings, ReceptionVoiceDock } from '../voice/ReceptionVoice';
 
 type Dialog =
   | { type: "product"; product?: CatalogProduct }
@@ -49,7 +50,8 @@ export function Reception({
   productId?: string;
   list?: boolean;
 }) {
-  const { request, user } = useWorkspace();
+  const { request, user, policy } = useWorkspace();
+  const [voiceSettings, setVoiceSettings] = useState(false);
   const resource = useResource(async (signal) => {
     const {
       data: { session },
@@ -83,7 +85,7 @@ export function Reception({
     };
   }, [refresh]);
   return (
-    <main className="app-page page-enter catalog-page">
+    <ReceptionVoiceProvider allowed={policy.writable && !!resource.data?.session.permissions.writeCatalog}><main className="app-page page-enter catalog-page">
       <PageHeader
         title={productId ? "Producto" : list ? "Productos" : "Recepción"}
         onBack={() =>
@@ -95,7 +97,7 @@ export function Reception({
                 : "/dashboard",
           )
         }
-      />
+      ><button className="icon-button" aria-label="Preferencias de Recepción" onClick={() => setVoiceSettings(true)}><Icon name="settings" /></button></PageHeader>
       {resource.error ? (
         <ErrorCard message={resource.error} onRetry={() => void refresh()} />
       ) : resource.data ? (
@@ -109,7 +111,9 @@ export function Reception({
       ) : (
         <Loading message="Abriendo Recepción…" />
       )}
-    </main>
+      <ReceptionVoiceDock />
+      {voiceSettings && <Modal title="Preferencias de Recepción" onClose={() => setVoiceSettings(false)}><ReceptionVoiceSettings /></Modal>}
+    </main></ReceptionVoiceProvider>
   );
 }
 function ReceptionContent({

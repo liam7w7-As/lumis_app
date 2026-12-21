@@ -562,6 +562,7 @@ function DocumentEditor({
       )}
       <button
         className="button primary large preview-button"
+        data-guide-target="preview"
         disabled={busy}
         onClick={openPreview}
       >

@@ -1,6 +1,7 @@
 import { Slot } from 'expo-router';
 import Head from 'expo-router/head';
 import '../styles.css';
+import '../motion.css';
 import { SessionProvider } from '../context/SessionContext';
 
 export default function WebLayout() {

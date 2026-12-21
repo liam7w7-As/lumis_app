@@ -22,7 +22,7 @@ export function TeamSettings() {
     action: async () => { await request('/api/' + (kind === 'agent' ? 'agents' : 'branches') + '/' + id, { method: 'DELETE' }); await load(); },
   });
   return <>{error && <ErrorCard message={error} onRetry={() => void load()} />}
-    <section className="settings-card"><div className="card-heading"><h2>Usuarios de la empresa</h2><button className="icon-button accent" aria-label="Añadir usuario" disabled={!policy.users || busy} onClick={() => setEditor({ kind: 'user' })}><Icon name="plus" /></button></div>
+    <section className="settings-card" data-guide-target="users"><div className="card-heading"><h2>Usuarios de la empresa</h2><button className="icon-button accent" aria-label="Añadir usuario" disabled={!policy.users || busy} onClick={() => setEditor({ kind: 'user' })}><Icon name="plus" /></button></div>
       {loading && <p role="status" className="muted small">Cargando equipo…</p>}
       {data.users.map(member => <div className="team-row" key={member.accountId}><div><strong>{member.name}</strong><small>@{member.username} · {member.role === 'admin' ? 'Administrador' : 'Vendedor'}{member.enabled ? '' : ' · Deshabilitado'}</small></div>
         {member.role !== 'admin' && <label className="permission-select"><span>Recepción</span><select aria-label={'Acceso a Recepción de ' + member.name} value={member.access} disabled={busy || !member.enabled} onChange={event => {

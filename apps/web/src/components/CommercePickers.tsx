@@ -1,12 +1,12 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useWorkspace } from "../context/WorkspaceContext";
 import { Modal, errorMessage } from "./Feedback";
+import { useFormDraft, FormDraftStatus, draftField } from './FormDraft';
 import { createClientSuggestions } from "../../../mobile/src/lib/clientSuggestions";
 import {
   emptyClient,
   detailsPayload,
   itemPayload,
-  createMutationKeys,
   type Client,
   type DocumentClientDetails,
   type Line,
@@ -27,12 +27,10 @@ export function ClientPicker({
   ): Promise<void> | void;
   existing?: boolean;
 }) {
+  const [fields, setFields, draft] = useFormDraft('client', () => value ?? emptyClient(), !existing && !value);
   const { request } = useWorkspace(),
-    [fields, setFields] = useState(value ?? emptyClient()),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
-  const [keys] = useState(createMutationKeys),
-    [created, setCreated] = useState<Client | null>(null);
   const [search] = useState(() =>
     createClientSuggestions((query) =>
       request<{ clients: Client[] }>(
@@ -59,6 +57,7 @@ export function ClientPicker({
         },
         client.id,
       );
+      if (!existing && !value) draft.clear();
       onClose();
     } catch (cause) {
       setError(errorMessage(cause));
@@ -80,18 +79,16 @@ export function ClientPicker({
           email: payload.email,
           address: payload.address,
         };
-        const client =
-          created ??
-          (
+        const client = (
             await request<{ client: Client }>("/api/clients", {
               method: "POST",
-              operationId: keys.get("/api/clients", body),
+              operationId: draft.operation("/api/clients", body),
               body,
             })
           ).data.client;
-        setCreated(client);
         await onSelect(payload, client.id);
       }
+      if (!existing && !value) draft.clear();
       onClose();
     } catch (cause) {
       setError(errorMessage(cause));
@@ -102,6 +99,7 @@ export function ClientPicker({
   return (
     <Modal
       title={existing ? "Datos del cliente" : "Añadir cliente"}
+      guide={existing ? undefined : 'clients'}
       onClose={onClose}
       busy={busy}
       footer={
@@ -118,6 +116,7 @@ export function ClientPicker({
         </button>
       }
     >
+      {!existing && !value && <FormDraftStatus draft={draft} disabled={busy} />}
       <form
         className="picker-form"
         onSubmit={(event) => {
@@ -203,11 +202,12 @@ export function ItemPicker({
     [error, setError] = useState(""),
     [page, setPage] = useState(1),
     [last, setLast] = useState(1),
-    [selected, setSelected] = useState<Product | null>(null),
-    [manual, setManual] = useState(false),
-    [busy, setBusy] = useState(false),
-    [catalog, setCatalog] = useState(true);
-  const [fields, setFields] = useState({
+    [busy, setBusy] = useState(false);
+  const [savedForm, setSavedForm, draft] = useFormDraft('article', () => ({
+    selected: null as Product | null,
+    manual: false,
+    catalog: true,
+    fields: {
     description: "",
     quantity: "",
     unit: "Unidad",
@@ -215,8 +215,11 @@ export function ItemPicker({
     marca: "",
     procedencia: "",
     codigoInterno: "",
-  });
-  const [keys] = useState(createMutationKeys);
+  } }));
+  const [selected, setSelected] = draftField(savedForm, setSavedForm, 'selected');
+  const [manual, setManual] = draftField(savedForm, setSavedForm, 'manual');
+  const [catalog, setCatalog] = draftField(savedForm, setSavedForm, 'catalog');
+  const [fields, setFields] = draftField(savedForm, setSavedForm, 'fields');
   useEffect(() => {
     const controller = new AbortController();
     const timer = setTimeout(() => {
@@ -282,7 +285,7 @@ export function ItemPicker({
         };
         const { data } = await request<{ product: Product }>("/api/products", {
           method: "POST",
-          operationId: keys.get("/api/products", body),
+          operationId: draft.operation("/api/products", body),
           body,
         });
         line.productId = data.product.id;
@@ -290,6 +293,7 @@ export function ItemPicker({
       }
       line.subtotal = Math.round(line.quantity * line.unitPrice * 100) / 100;
       await onAdd(line);
+      draft.clear();
       onClose();
     } catch (cause) {
       setError(errorMessage(cause));
@@ -301,6 +305,7 @@ export function ItemPicker({
   return (
     <Modal
       title="Añadir artículo"
+      guide="products"
       onClose={onClose}
       busy={busy}
       footer={
@@ -315,6 +320,7 @@ export function ItemPicker({
         ) : undefined
       }
     >
+      <FormDraftStatus draft={draft} disabled={busy} />
       <div className="segmented">
         <button
           aria-pressed={!manual}

@@ -6,6 +6,7 @@ import { LicenseCard } from '../../components/LicenseCard';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { useFeedback, errorMessage } from '../../components/Feedback';
 import type { DashboardPeriod, DashboardStats } from '../../lib/models';
+import { GuideHelpButton } from '../../tutorials/TutorialProvider';
 
 export default function Dashboard() {
   const { user, request, changeTheme, dark } = useWorkspace();
@@ -18,7 +19,7 @@ export default function Dashboard() {
     .finally(() => { if (!signal.aborted) setLoading(false); }), [request, period]);
   useEffect(() => { const controller = new AbortController(); void load(controller.signal); return () => controller.abort(); }, [load, retry]);
   const stats = data?.period === period ? data : null;
-  return <main className="app-page dashboard page-enter"><header className="dashboard-header"><CompanyLogo /><nav aria-label="Acciones de inicio"><button className="icon-button" aria-label="Ayuda de esta pantalla" onClick={() => feedback.show({ title: 'Inicio', message: 'Elige Cotizaciones, Ventas, Recepción o Mi catálogo. En Configuración puedes gestionar tu empresa, usuarios y preferencias.', tone: 'info' })}><Icon name="info" /></button><button className="icon-button" disabled={busy} aria-label={dark ? 'Activar modo claro' : 'Activar modo oscuro'} onClick={() => { setBusy(true); void changeTheme(dark ? 'light' : 'dark').catch(cause => feedback.show({ title: 'Apariencia', message: errorMessage(cause), tone: 'error' })).finally(() => setBusy(false)); }}><Icon name={dark ? 'sun' : 'moon'} /></button><button className="icon-button" aria-label="Configuración" onClick={() => router.push('/settings')}><Icon name="settings" /></button></nav></header>
+  return <main className="app-page dashboard page-enter"><header className="dashboard-header"><CompanyLogo /><nav aria-label="Acciones de inicio"><GuideHelpButton /><button className="icon-button" disabled={busy} aria-label={dark ? 'Activar modo claro' : 'Activar modo oscuro'} onClick={() => { setBusy(true); void changeTheme(dark ? 'light' : 'dark').catch(cause => feedback.show({ title: 'Apariencia', message: errorMessage(cause), tone: 'error' })).finally(() => setBusy(false)); }}><Icon name={dark ? 'sun' : 'moon'} /></button><button className="icon-button" aria-label="Configuración" onClick={() => router.push('/settings')}><Icon name="settings" /></button></nav></header>
     <h1 className="greeting">Hola, {user.name.split(' ')[0] || user.username}!</h1><LicenseCard />
     <section className="action-grid" aria-label="Módulos de Lumis">{[
       { label: 'Cotizaciones', icon: 'quote', path: '/quotes' }, { label: 'Ventas', icon: 'sale', path: '/pos' },

@@ -4,6 +4,7 @@ import { workspacePolicy, type Business, type CompanyLicense, type User } from '
 import { createLicenseMonitor } from '../../../mobile/src/lib/licenseMonitor';
 import { contrastText, forBackground, forDarkBackground } from '../../../mobile/src/lib/brandColors';
 import { useSession } from './SessionContext';
+import { rememberLoginColor } from '../lib/loginAppearance';
 
 type Request = <T>(path: string, options?: RequestOptions) => Promise<WebReply<T>>;
 type Value = { user: User; business: Business | null; loading: boolean; error: string; license: CompanyLicense | null; licenseError: string;
@@ -52,6 +53,7 @@ export function WorkspaceProvider({ user, children }: { user: User; children: Re
   }, [request, user.businessId]);
   const changeTheme = async (themeMode: User['themeMode']) => { await request('/api/auth/preferences', { method: 'PATCH', body: { themeMode } }); await session.refresh(); };
   const systemDark = useSyncExternalStore(systemSubscribe, systemSnapshot, () => false);
+  useEffect(() => { if (business) rememberLoginColor(business.color_primario ?? null); }, [business]);
   const dark = user.themeMode === 'dark' || user.themeMode === 'system' && systemDark;
   const primary = business?.color_primario ? (dark ? forDarkBackground(business.color_primario) : forBackground(business.color_primario)) : dark ? '#7a5cff' : '#5b3df5';
   const variables = { '--primary': primary, '--on-primary': contrastText(primary), '--background': dark ? '#12121a' : '#f6f7fc',

@@ -5,7 +5,7 @@ import { pool } from '../db/pool';
 import { type AuthRequest, requireAuth } from '../middlewares/requireAuth';
 
 const guideKey = z.enum(['dashboard', 'quotes', 'quote-create', 'quote-detail', 'sales',
-  'sale-editor', 'sale-detail', 'settings', 'clients', 'products', 'pdf']);
+  'sale-editor', 'sale-detail', 'settings', 'clients', 'products', 'pdf', 'reception', 'supplier-catalog']);
 const progressSchema = z.object({
   version: z.literal(1),
   status: z.enum(['in_progress', 'completed', 'skipped']),

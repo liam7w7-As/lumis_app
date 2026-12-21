@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { router } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
 import { useWorkspace } from "../context/WorkspaceContext";
 import { useResource } from "../lib/useResource";
 import {
@@ -16,9 +16,11 @@ import {
 import { PageHeader, Loading, ErrorCard } from "./AppElements";
 import { Icon } from "./Icon";
 import { useFeedback } from "./Feedback";
-import { SwipeButton } from "./SwipeButton";
+import { DocumentActionsCard } from './DocumentActionsCard';
 
 export function DocumentList({ kind }: { kind: Kind }) {
+  const { tutorial } = useLocalSearchParams<{ tutorial?: string }>();
+  const guidedDetail = tutorial === (kind === 'quote' ? 'quote-detail' : 'sale-detail') || tutorial === 'pdf';
   const { request, business, policy, license, licenseStore } = useWorkspace(),
     feedback = useFeedback(),
     [search, setSearch] = useState(""),
@@ -34,6 +36,14 @@ export function DocumentList({ kind }: { kind: Kind }) {
   });
   const { refresh } = resource;
   const cancelled = kind === "sale" && filter === "anulada";
+  useEffect(() => {
+    if (menu === null) return;
+    const outside = (event: PointerEvent) => {
+      if (event.target instanceof Element && !event.target.closest(`[data-document-card="${kind}-${menu}"]`)) setMenu(null);
+    };
+    document.addEventListener('pointerdown', outside);
+    return () => document.removeEventListener('pointerdown', outside);
+  }, [menu, kind]);
   useEffect(() => {
     void refresh();
   }, [cancelled, refresh]);
@@ -105,8 +115,9 @@ export function DocumentList({ kind }: { kind: Kind }) {
     });
   };
   return (
-    <main className="app-page page-enter commerce-page">
+    <main className="app-page page-enter commerce-page document-list-page">
       <PageHeader title={kind === "quote" ? "Cotizaciones" : "Ventas"} />
+      {guidedDetail && <p className="muted small">Abre un documento para ver esta guía.</p>}
       <label className="search-field">
         <span className="sr-only">Buscar por cliente, número o vendedor</span>
         <input
@@ -150,7 +161,7 @@ export function DocumentList({ kind }: { kind: Kind }) {
         />
       ) : rows.length ? (
         <div className="document-list">
-          {rows.map((row) => {
+          {rows.map((row, index) => {
             const status =
               kind === "quote"
                 ? quoteStatuses[(row as Quote).status]
@@ -160,12 +171,16 @@ export function DocumentList({ kind }: { kind: Kind }) {
                     ? "Pagado"
                     : "Por cobrar";
             return (
-              <article className="document-card" key={row.id}>
-                <SwipeButton
-                  className="document-card-main"
-                  onSwipe={(open) => setMenu(open ? row.id : null)}
-                  onClick={() => router.push(`${route}/${row.id}`)}
-                >
+              <DocumentActionsCard key={row.id} id={kind + '-' + row.id} order={index}
+                label={(kind === 'quote' ? 'la cotización ' : 'la venta ') + (row.number ?? row.id)} open={menu === row.id}
+                onOpenChange={open => setMenu(open ? row.id : null)}
+                onOpen={() => router.push(guidedDetail ? { pathname: `${route}/${row.id}${tutorial === 'pdf' ? '/preview' : ''}`, params: { tutorial } } : `${route}/${row.id}`)}
+                actions={<>
+                  <button type="button" onClick={() => router.push(`${route}/${row.id}/preview`)}><Icon name="eye" /><span>Ver PDF</span></button>
+                  <button type="button" disabled={!policy.writable} onClick={() => act(row, 'duplicate')}><Icon name="copy" /><span>Duplicar</span></button>
+                  {kind === 'sale' && (row as Sale).estado === 'activa' && <button type="button" disabled={!policy.writable} onClick={() => act(row, 'anular')}><Icon name="cancel" /><span>Anular</span></button>}
+                  <button type="button" disabled={!policy.writable} onClick={() => act(row, 'delete')}><Icon name="trash" /><span>Eliminar</span></button>
+                </>}>
                   <span className="document-card-top">
                     <small>
                       {kind === "quote" ? "COTIZACIÓN" : "NOTA DE VENTA"} N°{" "}
@@ -190,45 +205,7 @@ export function DocumentList({ kind }: { kind: Kind }) {
                       {status}
                     </span>
                   </span>
-                </SwipeButton>
-                <button
-                  className="document-menu icon-button"
-                  aria-label={"Acciones del documento " + row.id}
-                  aria-expanded={menu === row.id}
-                  onClick={() => setMenu(menu === row.id ? null : row.id)}
-                >
-                  •••
-                </button>
-                {menu === row.id && (
-                  <div className="solid-actions">
-                    <button
-                      onClick={() => router.push(`${route}/${row.id}/preview`)}
-                    >
-                      Ver PDF
-                    </button>
-                    <button
-                      disabled={!policy.writable}
-                      onClick={() => act(row, "duplicate")}
-                    >
-                      Duplicar
-                    </button>
-                    {kind === "sale" && (row as Sale).estado === "activa" && (
-                      <button
-                        disabled={!policy.writable}
-                        onClick={() => act(row, "anular")}
-                      >
-                        Anular
-                      </button>
-                    )}
-                    <button
-                      disabled={!policy.writable}
-                      onClick={() => act(row, "delete")}
-                    >
-                      Eliminar
-                    </button>
-                  </div>
-                )}
-              </article>
+              </DocumentActionsCard>
             );
           })}
         </div>

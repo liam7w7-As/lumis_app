@@ -2,16 +2,19 @@ import type { ComponentProps, ReactNode } from "react";
 import { useRef, useState } from "react";
 import { Modal, errorMessage, useFeedback } from "../Feedback";
 import { createMutationKeys } from "../../lib/commerce";
+import { useVoiceField } from '../voice/ReceptionVoice';
 
 export const newId = () => crypto.randomUUID();
 export function Field({
   label,
   ...props
 }: ComponentProps<"input"> & { label: string }) {
+  const ref = useRef<HTMLInputElement>(null);
+  const voice = useVoiceField(label, props, ref);
   return (
     <label className="inline-field catalog-field">
       {label}
-      <input aria-label={label} {...props} />
+      <input aria-label={label} {...props} ref={ref} {...voice} onFocus={event => { props.onFocus?.(event); voice.onFocus?.(); }} />
     </label>
   );
 }
@@ -33,10 +36,12 @@ export function Area({
   label,
   ...props
 }: ComponentProps<"textarea"> & { label: string }) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const voice = useVoiceField(label, props, ref);
   return (
     <label className="inline-field catalog-field">
       {label}
-      <textarea aria-label={label} rows={3} {...props} />
+      <textarea aria-label={label} rows={3} {...props} ref={ref} {...voice} onFocus={event => { props.onFocus?.(event); voice.onFocus?.(); }} />
     </label>
   );
 }

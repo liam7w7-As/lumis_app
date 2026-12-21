@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useState, type CSSProperties } from 'react';
 import { Redirect, useLocalSearchParams } from 'expo-router';
 import { useSession, broadcastSession } from '../context/SessionContext';
 import { FeedbackProvider, useFeedback, errorMessage } from '../components/Feedback';
 import { ErrorCard, Loading } from '../components/AppElements';
 import { Icon } from '../components/Icon';
 import { safeReturnPath } from '../lib/returnPath';
+import { loginColors } from '../lib/loginAppearance';
 
 function LoginContent() {
   const session = useSession(), { state } = session;
@@ -15,7 +16,7 @@ function LoginContent() {
   if (state.status === 'loading') return <Loading message="Comprobando tu sesión…" />;
   if (state.user) return <Redirect href={safeReturnPath(next)} />;
   if (state.status === 'unavailable') return <main className="auth-screen"><ErrorCard message={state.error || 'No se pudo comprobar tu sesión.'} onRetry={() => void session.refresh()} /><button className="button secondary" disabled={state.busy} onClick={() => void session.logout().then(broadcastSession).catch(error => feedback.show({ title: 'No se pudo cerrar sesión', message: errorMessage(error), tone: 'error' }))}>Cerrar la sesión guardada</button></main>;
-  return <main className="auth-screen"><form className="auth-form page-enter" onSubmit={event => {
+  return <main className="auth-screen"><form key={mode} className="auth-form page-enter" onSubmit={event => {
     event.preventDefault(); if (state.busy) return;
     void (mode === 'login' ? session.login(username, password, remember) : session.register(name, username, password)).then(broadcastSession)
       .catch(error => feedback.show({ title: mode === 'login' ? 'No se pudo iniciar sesión' : 'No se pudo crear la cuenta', message: errorMessage(error), tone: 'error' }));
@@ -30,4 +31,4 @@ function LoginContent() {
     <button type="button" className="text-button auth-switch" disabled={state.busy} onClick={() => { setMode(mode === 'login' ? 'register' : 'login'); setPassword(''); }}>{mode === 'login' ? '¿No tienes cuenta? Regístrate' : '¿Ya tienes cuenta? Inicia sesión'}</button>
   </form><footer className="auth-footer"><img src="/brand/lumis-logo.png" alt="Lumis · Cotiza y vende" /><span>Lumis web</span></footer></main>;
 }
-export default function Login() { return <div className="lumis-app"><FeedbackProvider><LoginContent /></FeedbackProvider></div>; }
+export default function Login() { const [colors] = useState(loginColors); return <div className="lumis-app" style={colors as CSSProperties}><FeedbackProvider><LoginContent /></FeedbackProvider></div>; }

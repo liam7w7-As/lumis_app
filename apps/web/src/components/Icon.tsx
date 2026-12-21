@@ -28,6 +28,9 @@ const shapes = {
   mic: 'M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0V5ZM6 12a6 6 0 0 0 12 0m-6 6v4m-3 0h6',
   stop: 'M6 6h12v12H6z',
   send: 'm3 4 18 8-18 8 3-8-3-8Zm3 8h15',
+  more: 'M5 12h.01M12 12h.01M19 12h.01',
+  copy: 'M9 8h11v13H9V8M6 17H4V3h11v2',
+  cancel: 'M5 5l14 14M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0',
 };
 export function Icon({ name }: { name: keyof typeof shapes }) {
   return <svg aria-hidden="true" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={shapes[name]} /></svg>;
